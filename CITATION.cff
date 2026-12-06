@@ -1,0 +1,40 @@
+cff-version: 1.2.0
+message: "If you use TinyBitTern in your work, please cite it as below."
+title: "TinyBitTern: memory-efficient training of ternary-weight, 4-bit-activation transformers"
+type: software
+authors:
+  - alias: jan3ll3
+version: 0.1.0
+license: CC-BY-NC-4.0
+date-released: 2026-12-05
+repository-code: "https://github.com/jan3ll3/TinyBitTern"
+keywords:
+  - ternary neural networks
+  - BitNet
+  - quantization
+  - low-precision training
+  - memory-efficient training
+references:
+  - type: article
+    title: "The Era of 1-bit LLMs: All Large Language Models are in 1.58 Bits"
+    authors:
+      - family-names: Ma
+        given-names: Shuming
+      - name: "et al."
+    year: 2024
+    identifiers:
+      - type: other
+        value: "arXiv:2402.17764"
+  - type: article
+    title: "BitNet v2: Native 4-bit Activations with Hadamard Transformation for 1-bit LLMs"
+    authors:
+      - family-names: Wang
+        given-names: Hongyu
+      - family-names: Ma
+        given-names: Shuming
+      - family-names: Wei
+        given-names: Furu
+    year: 2025
+    identifiers:
+      - type: other
+        value: "arXiv:2504.18415"

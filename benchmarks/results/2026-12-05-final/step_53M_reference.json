@@ -1,0 +1,103 @@
+{
+ "shape": "full",
+ "opt": "fp32",
+ "batch": 32,
+ "seq": 512,
+ "gpu_before": {
+  "read": true,
+  "util_pct": 0.0,
+  "used_mib": 1752.0,
+  "time": "2026-12-05 20:31:42"
+ },
+ "idle_mib": 3300.0,
+ "quiet_before": true,
+ "runs": [
+  {
+   "shape": "full",
+   "opt": "fp32",
+   "mode": "default",
+   "batch": 32,
+   "seq": 512,
+   "tokens": 16384,
+   "device": "cuda",
+   "torch": "2.11.0+cu128",
+   "data": "data_ts\\train.bin",
+   "loss_after_2_steps": 10.153582572937012,
+   "first_steps_s": [
+    2.06,
+    0.19
+   ],
+   "cold_peak_alloc_gib": 9.653206825256348,
+   "cold_peak_reserved_gib": 10.869140625,
+   "rest_alloc_before_gc_gib": 2.156318187713623,
+   "rest_alloc_gib": 0.6209173202514648,
+   "step_s": {
+    "median": 0.18599600000015926,
+    "min": 0.18492240000341553,
+    "p10": 0.18494510000164155,
+    "p90": 0.1889628999924753,
+    "n": 15
+   },
+   "tok_per_s": 88087.91586908305,
+   "tok_per_s_p10_p90": [
+    86704.85053231311,
+    88588.4513828946
+   ],
+   "phase_s": {
+    "data": 0.000489799989736639,
+    "forward": 0.054972099998849444,
+    "backward": 0.124848599996767,
+    "clip": 0.0020078000088687986,
+    "optimizer": 0.004194000008283183
+   },
+   "phase_sum_s": 0.18668139999499545,
+   "peak_alloc_gib": 8.11780595779419,
+   "peak_reserved_gib": 10.869140625,
+   "fwd_bwd_full_s": [
+    0.05565170000772923,
+    0.12485530000412837
+   ],
+   "fwd_bwd_body_s": [
+    0.032759099995018914,
+    0.07527979998849332
+   ],
+   "head_and_loss_s": [
+    0.022892600012710318,
+    0.04957550001563504
+   ],
+   "compile": {
+    "frames_ok": 2,
+    "frames_total": 2,
+    "unique_graphs": 2,
+    "graph_breaks": {},
+    "generated_kernels": 491
+   },
+   "ok": true,
+   "device_used_gib_end": 12.421218872070312,
+   "reserved_gib_end": 10.869140625,
+   "wall_s": 20.1,
+   "gpu_after": {
+    "read": true,
+    "util_pct": 0.0,
+    "used_mib": 1738.0,
+    "time": "2026-12-05 20:32:07"
+   }
+  }
+ ],
+ "summary": {
+  "default": {
+   "tok_per_s_median": 88087.91586908305,
+   "tok_per_s_range": [
+    88087.91586908305,
+    88087.91586908305
+   ],
+   "peak_alloc_gib": 8.11780595779419,
+   "peak_reserved_gib": 10.869140625,
+   "runs": 1,
+   "cold_peak_alloc_gib": 9.653206825256348,
+   "cold_peak_reserved_gib": 10.869140625,
+   "device_used_gib_end": 12.421218872070312
+  }
+ },
+ "chunk": 1024
+}

@@ -1,0 +1,72 @@
+# Second line of defence. What enters this repository is decided by an explicit allowlist;
+# these patterns catch accidents.
+
+# Training data and dataset folders (see docs/datasets.md)
+/data/
+/data_*/
+/downloads/
+
+# Models, checkpoints and run outputs
+/models/
+/runs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+
+# Arrays, audio and features
+*.npy
+*.npz
+*.i16
+*.f16
+*.wav
+*.flac
+*.mp3
+*.ogg
+
+# Development-only material
+/research/
+/archive/
+
+# Benchmark and profiling outputs (curated results live in benchmarks/results/)
+/benchmarks/out/
+/bench/out/
+*.log
+*.prof
+*.nsys-rep
+*.trace.json
+
+# Local AI development artifacts
+.claude/
+CLAUDE.md
+AGENTS.md
+.cursor/
+
+# Runtime and compiler artifacts
+.gpu.lock/
+*.lock.tmp
+compile_cache/
+_cc_*/
+torchinductor*/
+triton_cache/
+*.best_config
+
+# Python and build artifacts
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.pyc
+*.egg-info/
+dist/
+build/
+
+# Local configuration
+.env
+.env.*
+*.local
+.vscode/
+.idea/

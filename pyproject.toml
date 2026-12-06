@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinybittern"
+version = "0.1.0"
+description = "Memory-efficient training of ternary-weight, 4-bit-activation transformers with packed low-bit training state"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "CC-BY-NC-4.0"
+license-files = ["LICENSE"]
+authors = [{ name = "jan3ll3" }]
+keywords = ["ternary", "bitnet", "quantization", "low-precision training", "memory-efficient training", "pytorch"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "torch>=2.11",
+  "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+# Fused optimizer kernel on CUDA. Linux PyTorch wheels usually ship Triton already.
+gpu = [
+  "triton>=3.2; platform_system == 'Linux'",
+  "triton-windows>=3.2; platform_system == 'Windows'",
+]
+# Tokenising TinyStories or your own text with the GPT-2 BPE (scripts/prepare_data.py).
+data = ["tiktoken>=0.7"]
+test = ["pytest>=8"]
+
+[project.urls]
+Repository = "https://github.com/jan3ll3/TinyBitTern"
+
+[tool.setuptools]
+packages = ["tbt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["tests/scripts"]
+addopts = "-m 'not slow and not gpu'"
+markers = [
+  "gpu: needs a CUDA GPU; run with TBT_GPU_TESTS=1",
+  "slow: takes more than about a minute on a desktop CPU",
+]
