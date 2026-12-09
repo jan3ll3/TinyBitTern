@@ -8,7 +8,7 @@ statistics, GPU state before and after).
 ## 2026-12-05-final (code in this release)
 
 Same machine and software. One fresh process per file, 15 timed steps after warm-up, no repeats. Packed rows use
-`real_lagged` (lagged gradient clip; its trainer is not included in this repository); the 53M packed file also holds
+`real_lagged` (lagged gradient clip, `train_real.py --fast --clip_passes lagged`); the 53M packed file also holds
 a `real1_fast` run (no clipping).
 
 | File | Model | Tokens per step | Modes |
@@ -18,8 +18,36 @@ a `real1_fast` run (no clipping).
 | `step_490M_reference.json` | 490M, d1280 × 20 | 4,096 | default |
 | `step_490M_packed.json` | 490M, d1280 × 20 | 4,096 | real_lagged |
 | `step_1.09B_packed.json` | 1.09B, d1664 × 28 | 4,096 | real_lagged |
-| `step_1.52B_feasibility.json` | about 1.52B, d2048 × 26 | 4,096 | real_lagged, 4 timed steps |
-| `step_2.01B_feasibility.json` | about 2.01B, d2048 × 35 | 2,048 | real_lagged, 4 timed steps |
+| `step_1.52B_feasibility.json` | about 1.52B, d2048 × 26 | 4,096 | real_lagged (all steps in its exact two-pass phase), 4 timed steps |
+| `step_2.01B_feasibility.json` | about 2.01B, d2048 × 35 | 2,048 | real_lagged (all steps in its exact two-pass phase), 4 timed steps |
+
+## 2026-12-09-audit (code of release 0.1.0; the spot check and stronger references on 0.1.1)
+
+Claims audit, same machine and software. Warm-up 20 and 15 timed steps per fresh process; all modes of one size in
+one batch (two processes per mode at 53M, one at 490M). See docs/results.md, "Audit, 2026-12-09".
+
+| File | Model | Tokens per step | Modes |
+|---|---|---|---|
+| `step_53M_audit.json` | 53M, d512 × 8 | 16,384 | default, default_chunked, real1_fast, real2_fast, real1_lean, real2_lean |
+| `step_490M_audit.json` | 490M, d1280 × 20 | 4,096 | default, default_chunked, real1_fast, real1_lean |
+| `train_real_53M_fast_lagged_spot.jsonl` | 53M, d512 × 8 | 16,384 | `train_real.py --fast --clip_passes lagged`, 150 steps: its own log (tokens/s per 25 steps, evaluations, `lagged_steps`, `lag_spikes`) |
+| `step_53M_strongref.json` | 53M, d512 × 8 | 16,384 | default_chunked, default_chunked_oib, default_chunked_ckpt, default_chunked_oib_ckpt, real_lagged |
+| `step_490M_strongref.json` | 490M, d1280 × 20 | 4,096 | the same five |
+| `step_53M_8bit.json` | 53M, d512 × 8 | 16,384 | default_chunked_8bit, default_chunked_8bit_oib_ckpt |
+| `step_490M_8bit.json` | 490M, d1280 × 20 | 4,096 | the same two |
+| `step_1.09B_8bit.json` | 1.09B, d1664 × 28 | 4,096 | default_chunked_8bit_oib_ckpt |
+| `step_<size>_recompute.json` (53M, 490M, 1.09B) | as above | as above | real_lagged with `TBT_LEAN_RECOMPUTE=1`, in the same batch as the 8-bit references |
+| `step_<size>_recompute_vs_plain.json` (53M, 490M, 1.09B) | as above | as above | real_lagged without `TBT_LEAN_RECOMPUTE=1`, and default_chunked_oib_ckpt at 53M and 490M, in an earlier batch |
+| `step_<size>_recompute_earlier_batch.json` (53M, 490M, 1.09B) | as above | as above | real_lagged with `TBT_LEAN_RECOMPUTE=1` in that earlier batch |
+| `train_real_6.8M_exact.jsonl`, `train_real_6.8M_lagged.jsonl`, `train_real_6.8M_lagged_recompute.jsonl` | 6.8M, d256 × 8, 8k vocabulary | 16,384 | `train_real.py --fast`, 2,000 steps on TinyStories: exact clip, lagged clip, lagged clip with `--recompute` |
+| `proof_of_learning_outputs.txt` | | | commands and outputs of the runs above and of `examples/quickstart.py` (CUDA seeds 0 to 2, CPU seed 0) and `scripts/generate.py` |
+| `train_real_53M_fast_lagged_recompute_spot.jsonl` | 53M | 16,384 | `train_real.py --fast --clip_passes lagged --recompute`, 150 steps |
+| `train_6.8M_fp32_s1337.jsonl`, `_s1338`, `_s1339` | 6.8M, d256 × 8, 8k vocabulary | 16,384 | `train.py` (fp32 latent weights, fp32 AdamW), 2,000 steps, the recipe of `train_real_6.8M_exact.jsonl`: fp32-state reference, seeds 1337 to 1339 |
+| `train_real_6.8M_exact_s1338.jsonl`, `train_real_6.8M_exact_s1339.jsonl` | 6.8M | 16,384 | `train_real.py --fast`, exact clip, seeds 1338 and 1339 (seed 1337 is `train_real_6.8M_exact.jsonl`) |
+| `step_53M_8bit_emptycache.json`, `step_53M_recompute_emptycache.json` | 53M, d512 × 8 | 16,384 | default_chunked_8bit_oib_ckpt, and real_lagged with `TBT_LEAN_RECOMPUTE=1`, with the allocator cache emptied before the steady peak is reset |
+| `followup_gpu_outputs.txt` | | | commands and outputs of the follow-up GPU checks: the fp32 comparison, a non-finite gradient check, `tests/scripts/test_packed_opt.py`, `test_lean.py` and `test_real.py` with `--device cuda`, and the two runs above |
+| `example_model_gpu_samples.txt` | | | output of `scripts/generate.py` on the GPU from the released example model (`docs/example_model.md`), prompt "Once" with the defaults: both published samples, token for token |
+| `test_lean_cuda_gpu.txt` | | | output of `tests/scripts/test_lean.py --device cuda` with the single-layer checks on the library's run-time bounds: passes up to the whole-model bf16 fast-path comparison on the 256-wide model, which fails (`docs/results.md`, Validation of the released code) |
 
 ## 2026-12-05 (earlier code, morning of the same day)
 

@@ -72,7 +72,8 @@ two neighbouring fp16 values. No weight decay.
 ## Saved activations
 
 At 4-bit activations the backward pass keeps the activation codes packed two per byte (`code + 8`, low nibble
-first) plus per-token fp32 scale and inverse RMS ([training.md](training.md)).
+first) plus per-token fp32 scale and inverse RMS. It also keeps each layer's float input by reference; the codes
+are about 9% of the bytes kept ([training.md](training.md)).
 
 ## Files
 
@@ -81,6 +82,7 @@ first) plus per-token fp32 scale and inverse RMS ([training.md](training.md)).
 | `train.py` checkpoint (`last.pt`, `best.pt`) | `train.py` | `cfg`, full fp32 `model` state dict, `step`, `val_loss`, `meta` | no (no optimizer, RNG or data-order state) |
 | `tbt-real-v1` | `RealTrainer.save` / `train_real.py` | `format`, `cfg`, `hyper` (recipe), `tern` (per matrix: codes, s, am, g_ref, m_q, m_scale, v_q, v_scale, step counter, Philox seed), `emb`, `small` (gains), `opt` (AdamW for gains), generator state, clip schedule; `train_real.py` adds `step`, `val_loss`, `best`, `meta`, `data_rng` | yes; generator state is not portable between CPU and CUDA (re-seeded deterministically on a device change) |
 | `tbt-packed2-v1` | `RealTrainer.export`, `train_real.py --export`, `scripts/export.py` | `cfg`, `model`: per layer `packed` (uint8, 2-bit codes `value + 1`, four per byte, LSB first, padded with code 1) and `w_scale` (fp32); norm gains fp32; `embed.weight` fp16; `meta` | inference only |
+| `.safetensors` | `tbt.save_packed_safetensors`, `scripts/to_safetensors.py` | the `tbt-packed2-v1` tensors; optional `tokenizer.new2old` (int32); header metadata `tbt`: one JSON object with `format`, `cfg` and `meta`, keys sorted, so converting the same export gives the same bytes. Read with `tbt.load_packed`, which runs no pickled code | inference only |
 
 Measured on a 103M-parameter model: training checkpoint 2.142 bytes per parameter overall; inference export 0.437
 (0.25 per ternary weight, 2 per embedding weight).

@@ -4,9 +4,8 @@ title: "TinyBitTern: memory-efficient training of ternary-weight, 4-bit-activati
 type: software
 authors:
   - alias: jan3ll3
-version: 0.1.0
-license: CC-BY-NC-4.0
-date-released: 2026-12-05
+version: 0.1.1
+date-released: 2026-12-09
 repository-code: "https://github.com/jan3ll3/TinyBitTern"
 keywords:
   - ternary neural networks

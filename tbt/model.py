@@ -9,6 +9,7 @@ hidden state are normalized before o_proj / down_proj (BitNet's "subln").
 """
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass
 
 import torch
@@ -190,3 +191,60 @@ def build_packed(cfg: Config, state_dict) -> TernaryLM:
                                                       child.bias is not None))
     model.load_state_dict(state_dict)
     return model
+
+
+PACKED_FORMAT = "tbt-packed2-v1"
+HEADER_KEY = "tbt"                # .safetensors header: one JSON object {"format", "cfg", "meta"}, keys sorted
+REMAP_KEY = "tokenizer.new2old"   # small-vocabulary table (new id -> GPT-2 id, -1 for <unk>) in a .safetensors file
+
+
+def save_packed_safetensors(packed: dict, path, new2old=None) -> None:
+    """Write a packed export (the dict in a ``packed.pt`` file) as one ``.safetensors`` file.
+
+    The file holds the packed state dict and, as one JSON object in its header, the format name, the model config
+    and the tokenizer metadata. The small-vocabulary table ``new2old`` is stored too, so the file is complete on its
+    own; it is required when the metadata names the ``gpt2_remap`` tokenizer. The same input always gives the same
+    bytes. Loading the file runs no pickled code. Needs the ``safetensors`` package.
+    """
+    from safetensors.torch import save_file
+    if not str(packed.get("format", "")).startswith("tbt-packed2"):
+        raise ValueError(f"not a packed export (format {packed.get('format')!r})")
+    meta = dict(packed.get("meta") or {})
+    if meta.get("tokenizer") == "gpt2_remap" and new2old is None:
+        raise ValueError("the gpt2_remap tokenizer needs its new2old table (the file named by meta['remap'])")
+    meta.pop("remap", None)            # a path into the dataset folder; the table itself goes into the file
+    tensors = {k: v.detach().cpu().contiguous() for k, v in packed["model"].items()}
+    if new2old is not None:
+        tensors[REMAP_KEY] = torch.as_tensor(new2old).to(torch.int32).contiguous()
+    header = json.dumps({"format": packed["format"], "cfg": packed["cfg"], "meta": meta}, sort_keys=True)
+    save_file(tensors, str(path), metadata={HEADER_KEY: header})
+
+
+@torch.no_grad()
+def load_packed(path, device="cpu"):
+    """Load a packed model from a ``.safetensors`` file or a ``packed.pt`` export, without running pickled code.
+
+    Returns ``(model, cfg, meta)``: a packed inference ``TernaryLM`` in eval mode, its ``Config`` and the
+    tokenizer metadata. When the file carries the small-vocabulary table, ``meta["new2old"]`` holds it as a
+    list of ints.
+    """
+    path = str(path)
+    if path.endswith(".safetensors"):
+        from safetensors import safe_open
+        with safe_open(path, framework="pt") as f:
+            header = json.loads((f.metadata() or {}).get(HEADER_KEY, "{}"))
+            if not str(header.get("format", "")).startswith("tbt-packed2"):
+                raise ValueError(f"{path}: not a TinyBitTern packed model (no '{HEADER_KEY}' header with a packed format)")
+            tensors = {k: f.get_tensor(k) for k in f.keys()}
+        fmt, cfg_d, meta = header["format"], header["cfg"], dict(header.get("meta") or {})
+        if REMAP_KEY in tensors:
+            meta["new2old"] = tensors.pop(REMAP_KEY).tolist()
+    else:
+        ck = torch.load(path, map_location="cpu", weights_only=True)
+        fmt = str(ck.get("format", "")) if isinstance(ck, dict) else ""
+        if not fmt.startswith("tbt-packed2"):
+            raise ValueError(f"{path}: not a packed model (format {fmt!r})")
+        cfg_d, meta, tensors = ck["cfg"], dict(ck.get("meta") or {}), ck["model"]
+    cfg = Config.from_dict(cfg_d)
+    sd = {k: v.float() if v.is_floating_point() else v for k, v in tensors.items()}
+    return build_packed(cfg, sd).to(device).eval(), cfg, meta

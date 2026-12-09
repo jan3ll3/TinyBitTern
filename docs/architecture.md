@@ -86,12 +86,12 @@ low-bit matmul is used in training.
 | Quantity | Stored as | Computed in |
 |---|---|---|
 | Forward weights | ternary {−1, 0, 1} codes, transient int8, scale fp32 | bf16 matmul on `T·s_w` |
-| Activations entering a BitLinear | 4- or 8-bit codes (saved for backward packed two per byte at 4 bits) | quantiser in fp32, matmul in bf16 |
+| Activations entering a BitLinear | 4- or 8-bit codes (the codes are saved for backward packed two per byte at 4 bits; the layer's float input is also kept, by reference) | quantiser in fp32, matmul in bf16 |
 | Latent weights (packed path) | 8-bit integer codes on a per-matrix grid | dequantised to fp32 inside the update |
 | Adam moments (packed path) | 4-bit codes, one bf16 scale per 128 values | fp32 inside the update |
 | Embedding (packed path) | fp16 weights, 4-bit moments | fp32 update, stochastically rounded back to fp16 |
 | RMSNorm, softmax, loss | — | fp32 |
-| Residual stream | — | fp32 |
+| Residual stream | kept by reference for backward; one input per block with `--recompute` | fp32 |
 | Gradients | transient (never stored between steps in the packed path) | bf16 matmuls, fp32 accumulation |
 | Inference export | 2-bit packed ternary weights, fp16 embedding | fp32 (codes unpacked per call) |
 

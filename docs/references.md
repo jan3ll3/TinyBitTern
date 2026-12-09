@@ -1,6 +1,6 @@
 # References
 
-TinyBitTern builds on the following work. Bibliographic details were checked against arXiv on 2026-12-05.
+TinyBitTern builds on the following work. Bibliographic details were checked against arXiv on 2026-12-05 ([18] to [27] on 2026-12-09, after a prior-work search).
 
 | Element in TinyBitTern | Origin |
 |---|---|
@@ -11,17 +11,30 @@ TinyBitTern builds on the following work. Bibliographic details were checked aga
 | Stochastic rounding of low-precision values | Gupta et al. [6] |
 | Block-wise quantised optimizer states | Dettmers et al. [7] |
 | Zero-free linear map for the 4-bit second moment | Li, Chen, Zhu [8] |
-| Low-precision weights updated directly with stochastic rounding (closest published analogue of the 8-bit latent codes) | DQT [11] |
+| Ternary forward weights kept as 8-bit integers during training and updated with stochastic rounding | WAGE [20]; ternary training without any full-precision copy: GXNOR-Net [21]; low-precision language-model weights updated with stochastic rounding: DQT [11] |
+| Low-precision weights with stochastic rounding, low-bit optimizer state and updates inside backward in one trainer on a 16 GB card (INT8, not ternary, weights) | Q-GaLore [22] |
+| The forward pass's quantised activations kept for backward instead of a separate copy | at FP8: COAT [23]; in binary networks: Wang et al. [24]; separately compressed copies: ActNN [25] |
 | One second moment per row (simulation option) | Adam-mini [12] |
 | Error feedback into momentum (simulation option) | ECO [13] |
 | Block recomputation | Chen et al. [10] |
+| Parameter update inside backward, so no full set of gradients is held | LOMO [18]; PyTorch's optimizer-in-backward pattern [19] |
+| Global-norm clipping with two backward passes (the first measures the norm, the second updates) | LOMO [18] |
+| Clipping inside backward with a previous step's norm (the lagged clip) | Unsloth [26] uses the previous step's norm; TinyBitTern uses the largest of the last three |
+| Fused low-bit optimizer kernels | bitsandbytes [7]; torchao [27] |
 | AdamW, RoPE, RMSNorm | [15], [16], [17] |
 
 What the codebase itself contributes is engineering: the combination of 8-bit stochastically rounded latent
-codes, 4-bit moments, exact 4-bit activation storage for backward and per-layer updates inside backward in one
-trainer; the mid-rise latent grid aligned with the ternary threshold and its drift-triggered rebuild; the exact
-two-pass global-norm clip; the fused Triton update kernel. No literature search has established that these
-details are new, and TinyBitTern does not introduce a new architecture or learning rule.
+codes, 4-bit moments, reuse of the forward's 4-bit activation codes in backward (each layer's float input is still kept, by
+reference) and per-layer updates inside backward in one
+trainer; the mid-rise latent grid aligned with the ternary threshold and its drift-triggered rebuild; the fused
+Triton update kernel. Updating inside backward and the two-pass clip are prior work [18, 19], applied here to
+packed low-bit state. Computing the output head and cross-entropy in chunks is a common technique and is not
+claimed. A prior-work search on 2026-12-09 found earlier work for most single elements: 8-bit integer latent weights with
+stochastic rounding for ternary networks (WAGE [20]), reuse of the forward's quantised activations in backward
+(COAT [23], at FP8), a lagged clip inside backward (Unsloth [26]) and a combined low-memory trainer on a 16 GB card
+(Q-GaLore [22], INT8 weights). It found no earlier trainer that combines them for ternary weights with 4-bit
+activations, and no earlier use of a latent grid aligned with the ternary threshold; that is not a claim that
+none exists. TinyBitTern does not introduce a new architecture or learning rule.
 
 1. H. Wang, S. Ma, L. Dong, et al. "BitNet: Scaling 1-bit Transformers for Large Language Models." arXiv:2310.11453, 2023. https://arxiv.org/abs/2310.11453
 2. S. Ma, H. Wang, L. Ma, et al. "The Era of 1-bit LLMs: All Large Language Models are in 1.58 Bits." arXiv:2402.17764, 2024. https://arxiv.org/abs/2402.17764
@@ -40,3 +53,13 @@ details are new, and TinyBitTern does not introduce a new architecture or learni
 15. I. Loshchilov, F. Hutter. "Decoupled Weight Decay Regularization." ICLR 2019. arXiv:1711.05101. https://arxiv.org/abs/1711.05101
 16. J. Su, Y. Lu, S. Pan, et al. "RoFormer: Enhanced Transformer with Rotary Position Embedding." Neurocomputing 568:127063, 2024. arXiv:2104.09864. https://arxiv.org/abs/2104.09864
 17. B. Zhang, R. Sennrich. "Root Mean Square Layer Normalization." NeurIPS 2019. arXiv:1910.07467. https://arxiv.org/abs/1910.07467
+18. K. Lv, Y. Yang, T. Liu, Q. Gao, Q. Guo, X. Qiu. "Full Parameter Fine-tuning for Large Language Models with Limited Resources." ACL 2024. arXiv:2306.09782. https://arxiv.org/abs/2306.09782 (update inside backward: section 3.2; two-pass gradient norm: section 3.3.1)
+19. PyTorch tutorials. "How to save memory by fusing the optimizer step into the backward pass." Created 2 October 2023; uses `Tensor.register_post_accumulate_grad_hook`, added in PyTorch 2.1. https://docs.pytorch.org/tutorials/intermediate/optimizer_step_in_backward_tutorial.html
+20. S. Wu, G. Li, F. Chen, L. Shi. "Training and Inference with Integers in Deep Neural Networks." ICLR 2018. arXiv:1802.04680. https://arxiv.org/abs/1802.04680
+21. L. Deng, P. Jiao, J. Pei, Z. Wu, G. Li. "GXNOR-Net: Training deep neural networks with ternary weights and activations without full-precision memory under a unified discretization framework." Neural Networks 100, 2018. arXiv:1705.09283. https://arxiv.org/abs/1705.09283
+22. Z. Zhang, A. Jaiswal, L. Yin, et al. "Q-GaLore: Quantized GaLore with INT4 Projection and Layer-Adaptive Low-Rank Gradients." arXiv:2407.08296, 2024. https://arxiv.org/abs/2407.08296
+23. H. Xi, H. Cai, L. Zhu, et al. "COAT: Compressing Optimizer States and Activation for Memory-Efficient FP8 Training." ICLR 2025. arXiv:2410.19313. https://arxiv.org/abs/2410.19313
+24. E. Wang, J. J. Davis, et al. "Enabling Binary Neural Network Training on the Edge." arXiv:2102.04270. https://arxiv.org/abs/2102.04270
+25. J. Chen, L. Zheng, Z. Yao, et al. "ActNN: Reducing Training Memory Footprint via 2-Bit Activation Compressed Training." ICML 2021. arXiv:2104.14129. https://arxiv.org/abs/2104.14129
+26. Unsloth pull request #20102, "Auto-fit full finetuning: clip by the global gradient norm inside backward", merged 2026-11-28. https://github.com/unslothai/unsloth/pull/20102
+27. PyTorch torchao low-bit optimizers (AdamW8bit, AdamW4bit, AdamWFp8). https://github.com/pytorch/ao/tree/main/torchao/optim

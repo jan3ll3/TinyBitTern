@@ -12,7 +12,8 @@ python examples/quickstart.py
 
 Trains a 0.86M-parameter ternary, 4-bit-activation model with the packed low-bit trainer on a synthetic
 string-reversal task (about three minutes on a desktop CPU), exports it to the 2-bit inference format, reloads it
-and decodes a few answers. `--device cuda --fast` uses the fused optimizer kernel and compiled layers.
+and reports exact-match accuracy on 200 words never seen in training (95% on the CPU; 94%, 98% and 100% on CUDA
+with seeds 0 to 2). `--device cuda --fast` uses the fused optimizer kernel and compiled layers; `--seed` picks the seed.
 
 ## Algorithmic tasks (synthetic data)
 

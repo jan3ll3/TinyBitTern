@@ -30,7 +30,3 @@ so comparisons are most useful when both configurations were run in the same bat
 
 Questions about how something works are welcome as issues. If a page of the documentation is unclear or wrong,
 name the page and say what you expected to find.
-
-## Licence
-
-TinyBitTern is distributed under CC BY-NC 4.0; see [LICENSE](LICENSE).

@@ -41,8 +41,10 @@ from __future__ import annotations
 
 import copy
 import gc
+import math
 import os
 import sys
+from collections import deque
 from functools import partial
 
 import torch
@@ -55,7 +57,7 @@ from .model import Config, TernaryLM, _apply_rope, build_packed
 from .packed_opt import PackedFP16State, PackedTernaryState
 from .quant import BitLinear, act_quant, apply_hadamard, pack_ternary
 
-__all__ = ["RealTrainer", "ClipSchedule", "float_tensor_scan", "process_memory", "load_exported"]
+__all__ = ["RealTrainer", "LaggedClipTrainer", "ClipSchedule", "float_tensor_scan", "process_memory", "load_exported"]
 
 _DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
 # TBT_CHECK_RECON=1: every layer also forms its int8 ternary tensor in forward (kept for the check only) and its
@@ -190,6 +192,8 @@ class _PackedEmbedding(nn.Module):
 # ----------------------------------------------------------------------------------------------
 # When to spend a second backward pass on the clip
 # ----------------------------------------------------------------------------------------------
+
+GNORM_LIMIT = 1e18     # RealTrainer stops on a larger or non-finite gradient norm (see _check_gnorm)
 
 class ClipSchedule:
     """Decides, before each step, whether the step needs two backward passes.
@@ -420,6 +424,16 @@ class RealTrainer:
         self._de = de
         return loss
 
+    def _check_gnorm(self, gnorm, applied):
+        """Stop on a gradient that would put inf or NaN into the optimizer state. Above about 1.8e19 one element's
+        square overflows the fp32 second moment, so norms above GNORM_LIMIT are refused as well."""
+        if math.isfinite(gnorm) and gnorm <= GNORM_LIMIT:
+            return
+        done = ("weights were already updated inside backward on this step; resume from the last checkpoint"
+                if applied else "nothing was updated on this step")
+        raise FloatingPointError(f"gradient norm {gnorm!r} at step {self.steps_done} is not finite or above "
+                                 f"{GNORM_LIMIT:g}; {done}")
+
     def _total_norm(self):
         # exactly what clip_grad_norm_ computes: the norm of the stacked per-tensor norms, in parameter order
         return _vnorm(torch.stack([n for n in self._norms if n is not None]))
@@ -446,6 +460,7 @@ class RealTrainer:
             total = self._total_norm()
             coef = (self.clip.clip / (total + 1e-6)).clamp(max=1.0)
             gnorm = total.item()                               # one host sync; the schedule needs the number
+            self._check_gnorm(gnorm, applied=False)            # before the apply pass: the state is untouched
             clipped = bool(coef < 1.0)
             self._coef = coef if clipped else None
             for _, p, _ in self.small:
@@ -461,6 +476,7 @@ class RealTrainer:
             loss.backward()
             self._small_norms()
             gnorm = self._total_norm().item()
+            self._check_gnorm(gnorm, applied=True)
         self.opt.step()
         self.opt.zero_grad(set_to_none=True)
         out = {"loss": loss.item(), "gnorm": gnorm, "passes": 2 if two else 1, "clipped": clipped,
@@ -666,6 +682,17 @@ class RealTrainer:
         sd["norm.weight"] = self.model.norm.weight.detach().float().cpu().clone()
         return sd
 
+    def set_fast(self, fast=True):
+        """Switch every packed state (ternary matrices and the embedding) to the fused optimizer kernel, or
+        back. On CUDA with Triton a step is then one kernel launch per tensor; its random numbers come from
+        the kernel's own generator, so a fast run is to the reference what another seed is. Without CUDA,
+        Triton or bf16/fp32 block scales the step stays plain PyTorch in its deferred form: same rules, but
+        not bit-equal to a run without it. `state._use_kernel()` says whether the kernel actually runs. Not
+        stored in checkpoints: call it again after `load`. Allowed between steps."""
+        for e in self.layers:
+            e.state.fast = bool(fast)
+        self.emb.fast = bool(fast)
+
     def export(self, path, meta=None):
         torch.save({"cfg": self.cfg.to_dict(), "model": self.packed_state_dict(), "meta": meta,
                     "format": "tbt-packed2-v1"}, path)
@@ -679,6 +706,75 @@ class RealTrainer:
             b = packed(idx)[0]
         a = self.eval_forward(idx)
         return (a.float() - b.float()).abs().max().item(), (a.argmax(-1) == b.argmax(-1)).float().mean().item()
+
+
+class LaggedClipTrainer(RealTrainer):
+    """RealTrainer with one backward pass on every step after the first `exact_steps` ("lagged clip").
+
+    RealTrainer clips the gradient exactly: while the clip can bind it runs backward twice (measure, then apply
+    scaled), which costs about 1.3x to 1.6x per step. Here the clip factor for a step comes from the largest norm
+    of the previous `lag` steps instead, so one pass is enough:
+
+        coef_t = min(1, clip / max(norm_{t-1}, ..., norm_{t-lag}))
+
+    The true norm of step t is still measured (it is the next steps' reference) and reported. The first
+    `exact_steps` steps use the exact two-pass clip, because the norm moves fastest at the very start. What is
+    given up: a step whose norm jumps above the recent maximum is scaled by the older, smaller norm's factor; such
+    steps are counted in `spikes` (norm above 1.5x the reference and above the limit). Its effect on the quality
+    of a language model over a full run has not been measured.
+
+    The low-precision state, the arithmetic of the update and the checkpoint format are RealTrainer's, unchanged.
+    The recent norms are not stored in checkpoints: after `load`, the first step is an exact two-pass step again.
+    Requires clip_mode "global" and lag >= 1.
+    """
+    exact_steps = 20
+    lag = 3
+
+    def _lag_init(self):
+        if not hasattr(self, "_recent"):
+            assert self.clip.mode == "global", "the lagged clip needs clip_mode 'global'"
+            self._recent, self.spikes, self.lagged_steps = deque(maxlen=self.lag), 0, 0
+
+    def step(self, x, y, lr, wd):
+        self._lag_init()
+        if self.steps_done < self.exact_steps or not self._recent:
+            two = self.clip.passes
+            self.clip.passes = "two"
+            try:
+                out = super().step(x, y, lr, wd)
+            finally:
+                self.clip.passes = two
+            self._recent.append(out["gnorm"])
+            out["event"] = None
+            return out
+        ref = max(self._recent)
+        c = min(1.0, self.clip.clip / (ref + 1e-6))
+        self._lr, self._wd = lr, wd
+        self._coef = torch.tensor(c, device=self.device) if c < 1.0 else None
+        self._norms = [None] * len(self.order)
+        for g in self.opt.param_groups:
+            g["lr"] = lr
+        loss = self._forward(x, y)
+        self._phase = "apply"
+        loss.backward()                       # every norm is taken before the scaling, see _on_weight_grad
+        self._small_norms()
+        gnorm = self._total_norm().item()
+        self._check_gnorm(gnorm, applied=True)
+        if c < 1.0:
+            for _, p, _ in self.small:
+                if p.grad is not None:
+                    p.grad.mul_(c)
+        self.opt.step()
+        self.opt.zero_grad(set_to_none=True)
+        spike = gnorm > 1.5 * ref and gnorm > self.clip.clip
+        self.spikes += int(spike)
+        self.lagged_steps += 1
+        out = {"loss": loss.item(), "gnorm": gnorm, "passes": 1, "clipped": c < 1.0, "missed": spike, "event": None}
+        del loss
+        self._de, self._phase, self._coef = None, None, None
+        self._recent.append(gnorm)
+        self.steps_done += 1
+        return out
 
 
 @torch.no_grad()

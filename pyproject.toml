@@ -4,12 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tinybittern"
-version = "0.1.0"
+version = "0.1.1"
 description = "Memory-efficient training of ternary-weight, 4-bit-activation transformers with packed low-bit training state"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "CC-BY-NC-4.0"
-license-files = ["LICENSE"]
 authors = [{ name = "jan3ll3" }]
 keywords = ["ternary", "bitnet", "quantization", "low-precision training", "memory-efficient training", "pytorch"]
 classifiers = [
@@ -31,6 +29,8 @@ gpu = [
 ]
 # Tokenising TinyStories or your own text with the GPT-2 BPE (scripts/prepare_data.py).
 data = ["tiktoken>=0.7"]
+# Loading .safetensors models and sampling text (scripts/generate.py, docs/example_model.md).
+generate = ["safetensors>=0.4", "tiktoken>=0.7"]
 test = ["pytest>=8"]
 
 [project.urls]

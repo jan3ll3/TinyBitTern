@@ -20,13 +20,13 @@ Paths (--path):
   real    tbt/real.py's RealTrainer: packed optimizer state, lean backward, update inside backward. Never
           compiled. --clip_passes two|one picks the number of backward passes, --chunk the head's chunk.
 
-  python bench/memprof.py --shape full --opt fp32 --compile          # one point, staged
-  python bench/memprof.py --shape full --path real --clip_passes two
-  python bench/memprof.py --shape d1024 --opt fp32 --compile --sweep # largest batch that fits under --cap_gib
-  python bench/memprof.py --dims 576,30,9,1536,49152 --path real --sweep     # any shape: d_model,layers,heads,ffn[,vocab]
-  python bench/memprof.py --path real --ladder 16,20,24,28,32 --batch 8      # largest d=64k x k layers that fits
-  python bench/memprof.py --device cpu --shape tiny --opt lowbit     # dry run
-  python bench/memprof.py --device cpu --shape tiny --path real      # dry run
+  python benchmarks/memprof.py --shape full --opt fp32 --compile          # one point, staged
+  python benchmarks/memprof.py --shape full --path real --clip_passes two
+  python benchmarks/memprof.py --shape d1024 --opt fp32 --compile --sweep # largest batch that fits under --cap_gib
+  python benchmarks/memprof.py --dims 576,30,9,1536,49152 --path real --sweep     # any shape: d_model,layers,heads,ffn[,vocab]
+  python benchmarks/memprof.py --path real --ladder 16,20,24,28,32 --batch 8      # largest d=64k x k layers that fits
+  python benchmarks/memprof.py --device cpu --shape tiny --opt lowbit     # dry run
+  python benchmarks/memprof.py --device cpu --shape tiny --path real      # dry run
 
 Note on "forward without grad": the model takes its eval branch under no_grad (integer matmul in fp32),
 so that stage measures the eval path, not the training path with saving switched off.

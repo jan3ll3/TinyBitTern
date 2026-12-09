@@ -22,9 +22,18 @@ codes (tbt.lean._eff_weight, in forward and in every backward), unpacking the sa
 of each ternary matrix, the embedding update, AdamW on the gains. Host synchronizations are counted by
 wrapping Tensor.item, tolist, __bool__, __float__ and __int__. No file of the project is edited.
 
-  python bench/stepprof.py --shape full --opt fp32 --modes eager,default --profile
-  python bench/stepprof.py --shape full --modes "default,real2,real1" --profile --chunk 1024
-  python bench/stepprof.py --device cpu --shape tiny --modes eager --steps 5 --warmup 2 --profile   # dry run
+Further real-path modes: real1_fopt (fused optimizer kernel only); real1_fast / real2_fast (fused kernel and
+compiled lean layers: train_real.py --fast, one or two passes); real_lagged (real1_fast with the lagged clip:
+train_real.py --fast --clip_passes lagged); real1_lean / real2_lean (compiled layers, no fused kernel: what
+train_real.py runs with TBT_LEAN_FAST=1 and without --fast). Reference mode default_chunked: the compiled
+reference with the head and cross-entropy computed in chunks of --chunk tokens (tbt.lean.chunked_ce), to separate
+that saving from the low-bit state's. Stronger references default_chunked_<options>, options joined by "_": 8bit
+(bitsandbytes AdamW8bit moments), oib (optimizer step inside backward, no clip), ckpt (activation checkpointing per
+block); for example default_chunked_8bit_oib_ckpt. See build_strong_reference.
+
+  python benchmarks/stepprof.py --shape full --opt fp32 --modes eager,default --profile
+  python benchmarks/stepprof.py --shape full --modes "default,real2,real1" --profile --chunk 1024
+  python benchmarks/stepprof.py --device cpu --shape tiny --modes eager --steps 5 --warmup 2 --profile   # dry run
 """
 from __future__ import annotations
 
@@ -253,16 +262,18 @@ def run_real(a, res):
     batch, seq = a.batch or s["batch"], a.seq or s["seq"]
     tokens = batch * seq
     # Fast-path modes (added 2026-12-05): real1_fopt = fused optimizer kernel; real1_fast / real2_fast = that plus the
-    # compiled lean layers, one or two backward passes; real_lagged = real1_fast with the lagged clip the voice models use.
-    fast_layers = "fast" in a.mode or "lagged" in a.mode
-    fast_opt = fast_layers or "fopt" in a.mode
+    # compiled lean layers, one or two backward passes; real_lagged = real1_fast with the lagged clip.
+    # Audit modes (added 2026-12-09): real1_lean / real2_lean = compiled layers without the fused optimizer kernel,
+    # which is what train_real.py runs with TBT_LEAN_FAST=1 and without --fast.
+    fast_layers = "fast" in a.mode or "lagged" in a.mode or "lean" in a.mode
+    fast_opt = "fast" in a.mode or "lagged" in a.mode or "fopt" in a.mode
     passes = "two" if a.mode.replace("profile_", "").startswith("real2") else "one"
-    res.update(chunk=a.chunk, clip_passes=passes, fast_layers=fast_layers, fast_opt=fast_opt, lagged_clip="lagged" in a.mode)
+    res.update(chunk=a.chunk, clip_passes=passes, fast_layers=fast_layers, fast_opt=fast_opt, lagged_clip="lagged" in a.mode,
+               block_recompute=bool(lean._CFG["recompute"]))   # TBT_LEAN_RECOMPUTE=1: blocks keep only their input
     if fast_layers:
         lean.configure(fast=True)
     if "lagged" in a.mode:
-        sys.path.insert(0, str(ROOT / "research" / "probes" / "voice"))
-        from fast_trainer import LaggedClipTrainer as RealTrainer  # noqa: F811
+        from tbt.real import LaggedClipTrainer as RealTrainer  # noqa: F811  (train_real.py --clip_passes lagged)
     cfg = Config(vocab_size=s["vocab"], seq_len=seq, d_model=s["d_model"], n_layers=s["n_layers"],
                  n_heads=s["n_heads"], ffn_dim=s["ffn_dim"], quant="ternary", act_bits=a.act_bits)
     tr = RealTrainer(TernaryLM(cfg), device=device, seed=0, clip_passes=passes, chunk=a.chunk)
@@ -455,11 +466,39 @@ def run_mode(a):
             res["ok"] = True
             return res
 
+        oib = {}                                   # set by the "oib" reference: the optimizer steps inside backward
         if a.mode == "eager":
             fwd, body = model, BodyOnly(model)
         else:
-            mode = None if a.mode == "default" else a.mode
+            mode = None if a.mode.startswith("default") else a.mode
             fwd, body = torch.compile(model, mode=mode), torch.compile(BodyOnly(model), mode=mode)
+            if a.mode == "default_chunked":
+                # Audit reference (added 2026-12-09): the same compiled reference (fp32 latents, fp32 AdamW, exact
+                # clip), but the head and cross-entropy go through tbt.lean.chunked_ce (chunks of --chunk tokens,
+                # compiled chunk core) instead of building the full [tokens, vocab] logits. It separates the saving
+                # of the chunked head, which any trainer can use, from that of the low-bit state.
+                from tbt.lean import chunked_ce
+
+                class _Hidden(torch.nn.Module):
+                    def __init__(self, m):
+                        super().__init__()
+                        self.m = m
+
+                    def forward(self, idx):
+                        m = self.m
+                        t = idx.shape[1]
+                        h = m.embed(idx)
+                        cos, sin = m.rope_cos[:t], m.rope_sin[:t]
+                        for blk in m.blocks:
+                            h = blk(h, cos, sin)
+                        return m.norm(h)
+
+                hid = torch.compile(_Hidden(model))
+
+                def fwd(idx, targets):
+                    return None, chunked_ce(hid(idx), model.embed.weight, targets, a.chunk, fast=True)
+            elif a.mode.startswith("default_chunked_"):
+                fwd, opts, oib = build_strong_reference(a, model, opts, device, res)
 
         def step(marks=None):
             t = [time.perf_counter()]
@@ -473,9 +512,10 @@ def run_mode(a):
             mark()
             loss = forward_loss(fwd, x, y, device)
             mark()
-            loss.backward()
+            loss.backward()                        # with "oib" every parameter is updated in here
             mark()
-            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            if not oib:
+                torch.nn.utils.clip_grad_norm_(params, 1.0)
             mark()
             for o in opts:
                 o.step()
@@ -531,6 +571,8 @@ def run_mode(a):
         # head and loss by ablation: forward + backward with and without the head
         x, y = data.get(rng)
 
+        oib["paused"] = True                       # the ablation below times forward + backward without updates
+
         def fb(f):
             sync()
             t0 = time.perf_counter()
@@ -561,6 +603,79 @@ def run_mode(a):
         import traceback
         res.update(ok=False, error=f"{type(e).__name__}: {str(e)[:1500]}", trace=traceback.format_exc()[-2500:])
     return res
+
+
+def build_strong_reference(a, model, opts, device, res):
+    """Reference modes "default_chunked_<options>" (added 2026-12-09, after the claims audit): the compiled reference
+    with the chunked head of "default_chunked", plus standard memory savings any fp32-latent trainer can use, so the
+    packed path is compared against the strongest conventional setup, not only against plain AdamW. Options, joined
+    by "_" in any order:
+
+      8bit  AdamW with 8-bit blockwise moments (bitsandbytes AdamW8bit; tensors under 4,096 elements keep 32-bit
+            moments, its default). The latent weights stay fp32. Needs bitsandbytes, which is not a dependency.
+      oib   optimizer step inside backward (PyTorch's register_post_accumulate_grad_hook pattern, one optimizer per
+            parameter): each gradient is applied and freed as soon as it is complete, so no full gradient set is
+            held. No gradient clipping (an exact clip would need a second backward pass, as in LOMO).
+      ckpt  activation checkpointing of every block (torch.utils.checkpoint, non-reentrant).
+
+    Every block is compiled on its own (so its gradients appear block by block for "oib"); embedding, final norm
+    and the chunked head run as in "default_chunked", which compiles the whole body at once: a difference against
+    "default_chunked" therefore mixes the options' cost with that of compiling per block. Measured on the GPU on 2026-12-09: oib and ckpt at 53M and 490M, 8bit (bitsandbytes 0.50.2) at 53M, 490M and 1.09B. Returns (fwd, optimizers stepped after backward, oib state)."""
+    from torch.utils.checkpoint import checkpoint
+
+    from tbt.lean import chunked_ce
+
+    assert a.opt == "fp32", "the default_chunked_* references are fp32 AdamW references (--opt fp32)"
+
+    flags = set(a.mode[len("default_chunked_"):].split("_"))
+    unknown = flags - {"8bit", "oib", "ckpt"}
+    assert not unknown, f"unknown reference options {sorted(unknown)} in mode {a.mode}"
+    res["reference_options"] = sorted(flags)
+    res["clip"] = "none" if "oib" in flags else "global 1.0"
+    blocks = [torch.compile(b) for b in model.blocks]
+
+    def fwd(idx, targets):
+        t = idx.shape[1]
+        h = model.embed(idx)
+        cos, sin = model.rope_cos[:t], model.rope_sin[:t]
+        for blk in blocks:
+            h = checkpoint(blk, h, cos, sin, use_reentrant=False) if "ckpt" in flags else blk(h, cos, sin)
+        return None, chunked_ce(model.norm(h), model.embed.weight, targets, a.chunk, fast=True)
+
+    def make_opt(groups):
+        if "8bit" in flags:
+            try:
+                import bitsandbytes as bnb
+            except ImportError as e:
+                raise RuntimeError("reference option 8bit needs bitsandbytes (pip install bitsandbytes)") from e
+            res["bitsandbytes"] = bnb.__version__
+            return bnb.optim.AdamW8bit(groups, lr=1e-3, betas=(0.9, 0.95), eps=1e-8)
+        return torch.optim.AdamW(groups, lr=1e-3, betas=(0.9, 0.95), eps=1e-8, fused=device == "cuda")
+
+    # same hyperparameters and decay groups as memprof.build_opts (train.py's)
+    old = opts[0]
+    groups = [{"params": g["params"], "weight_decay": g["weight_decay"]} for g in old.param_groups]
+    del opts[:], old
+    if "oib" not in flags:
+        return fwd, [make_opt(groups)], {}
+
+    state = {"on": True, "paused": False}
+    per_param = {}
+    for g in groups:
+        for p in g["params"]:
+            per_param[p] = make_opt([{"params": [p], "weight_decay": g["weight_decay"]}])
+
+    def hook(p):
+        if state["paused"]:
+            p.grad = None
+            return
+        o = per_param[p]
+        o.step()
+        o.zero_grad(set_to_none=True)
+
+    for p in per_param:
+        p.register_post_accumulate_grad_hook(hook)
+    return fwd, [], state
 
 
 def child(a, mode, env=None):
@@ -653,8 +768,12 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--modes", default="eager,default",
                     help="comma list of: eager, default, reduce-overhead, max-autotune-no-cudagraphs (train.py's path), "
-                         "real2, real1 (the real path with two or one backward passes)")
-    ap.add_argument("--chunk", type=int, default=1024, help="real path: tokens per chunk of the output head")
+                         "default_chunked (the compiled reference with a chunked head), default_chunked_<8bit|oib|ckpt joined by _> "
+                         "(stronger references), real2, real1 (the real path "
+                         "with two or one backward passes), real1_fopt, real1_fast, real2_fast, real_lagged, "
+                         "real1_lean, real2_lean (see above)")
+    ap.add_argument("--chunk", type=int, default=1024,
+                    help="real path and default_chunked: tokens per chunk of the output head")
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--profile", action="store_true", help="add the eager operator profile")

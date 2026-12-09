@@ -1,0 +1,14 @@
+$ python scripts/generate.py tinybittern-tinystories-6.8m.safetensors --prompt Once
+(RTX 5060 Ti, 2026-12-09; the released file; the same output from the original packed.pt export)
+
+--- sample 1 ---
+Once upon a time, in a big forest, there was a little boy named Tim. Tim was very impatient. He had a friend named Sam. Tim liked to play with Sam. One day, Sam heard a big noise coming from the bushes. Tim was so scared that Sam was scared.
+Tim said, "I can help you, Sam!" Sam looked at Tim and gave him a big hug. Tim smiled and said, "Don't be scared, Sam. I will help you." They both laughed and played together. They had so much fun.
+Together, they played in the park all day. They were very happy. They had so much fun that they had ever had good dreams.
+
+--- sample 2 ---
+Once upon a time, there was a boy named Tim. He had a big, strong dog named Max. They loved to play together all day. Yesterday, Tim saw a big, heavy rock. He knew it was a gift.
+Tim took the rock to Max. He showed it to Max. Max was very happy. He said, "I had fun playing with my new friend." Max was happy too. They played together and had lots of fun.
+As the days went on, Tim and Max were tired. But they didn't know what to do. As they left, they saw that Max was very tired. Lily said, "Max, you are tired. You need to rest." They took their big bag and went back to the big, dark cave.
+In the end, they were happy they had found their fun day. Tim and Max learned that it is good to be careful and not to go to stay warm.
+

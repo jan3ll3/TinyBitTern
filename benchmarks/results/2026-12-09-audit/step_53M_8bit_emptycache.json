@@ -1,0 +1,110 @@
+{
+ "shape": "full",
+ "opt": "fp32",
+ "batch": 32,
+ "seq": 512,
+ "gpu_before": {
+  "read": true,
+  "util_pct": 0.0,
+  "used_mib": 857.0,
+  "time": "2026-12-09 18:37:40"
+ },
+ "idle_mib": 2048.0,
+ "quiet_before": true,
+ "runs": [
+  {
+   "shape": "full",
+   "opt": "fp32",
+   "mode": "default_chunked_8bit_oib_ckpt",
+   "batch": 32,
+   "seq": 512,
+   "tokens": 16384,
+   "device": "cuda",
+   "torch": "2.11.0+cu128",
+   "data": "random tokens",
+   "reference_options": [
+    "8bit",
+    "ckpt",
+    "oib"
+   ],
+   "clip": "none",
+   "bitsandbytes": "0.50.2",
+   "loss_after_2_steps": 10.92843246459961,
+   "first_steps_s": [
+    11.43,
+    0.23
+   ],
+   "cold_peak_alloc_gib": 1.6227378845214844,
+   "cold_peak_reserved_gib": 2.03125,
+   "rest_alloc_before_gc_gib": 0.31841468811035156,
+   "rest_alloc_gib": 0.31841468811035156,
+   "step_s": {
+    "median": 0.22706219999236055,
+    "min": 0.2251684000075329,
+    "p10": 0.22518560000753496,
+    "p90": 0.23008999999728985,
+    "n": 15
+   },
+   "tok_per_s": 72156.43995588538,
+   "tok_per_s_p10_p90": [
+    71206.91903252198,
+    72757.76070695362
+   ],
+   "phase_s": {
+    "data": 0.0003009000065503642,
+    "forward": 0.10527010000078008,
+    "backward": 0.12147520000871737,
+    "clip": 5.1000097300857306e-06,
+    "optimizer": 3.2999960239976645e-06
+   },
+   "phase_sum_s": 0.22723400000541005,
+   "peak_alloc_gib": 1.1434946060180664,
+   "peak_reserved_gib": 1.3359375,
+   "fwd_bwd_full_s": [
+    0.10553960000106599,
+    0.11094790000061039
+   ],
+   "fwd_bwd_body_s": [
+    0.0326340000028722,
+    0.07450640000752173
+   ],
+   "head_and_loss_s": [
+    0.07290559999819379,
+    0.036441499993088655
+   ],
+   "compile": {
+    "frames_ok": 3,
+    "frames_total": 3,
+    "unique_graphs": 3,
+    "graph_breaks": {},
+    "generated_kernels": 277
+   },
+   "ok": true,
+   "device_used_gib_end": 4.538818359375,
+   "reserved_gib_end": 3.40625,
+   "wall_s": 49.3,
+   "gpu_after": {
+    "read": true,
+    "util_pct": 0.0,
+    "used_mib": 848.0,
+    "time": "2026-12-09 18:38:34"
+   }
+  }
+ ],
+ "summary": {
+  "default_chunked_8bit_oib_ckpt": {
+   "tok_per_s_median": 72156.43995588538,
+   "tok_per_s_range": [
+    72156.43995588538,
+    72156.43995588538
+   ],
+   "peak_alloc_gib": 1.1434946060180664,
+   "peak_reserved_gib": 1.3359375,
+   "runs": 1,
+   "cold_peak_alloc_gib": 1.6227378845214844,
+   "cold_peak_reserved_gib": 2.03125,
+   "device_used_gib_end": 4.538818359375
+  }
+ },
+ "chunk": 1024
+}

@@ -1,0 +1,201 @@
+Proof-of-learning runs, 2026-12-09, release 0.1.1 code, one RTX 5060 Ti 16 GB (Windows 11, PyTorch 2.11.0+cu128).
+All runs use the packed low-bit training state (tbt.real.RealTrainer). Local paths are replaced by <out> and <path>.
+
+====================================================================================================
+$ python examples/quickstart.py --device cuda --fast --seed 0
+====================================================================================================
+model: 0.86M parameters; training state held between steps: 1.71 MiB (2.08 bytes per parameter)
+step    0  loss 4.169  val 4.174  11s
+step  250  loss 2.751  val 2.747  20s
+step  500  loss 2.027  val 2.009  27s
+step  750  loss 1.933  val 1.932  33s
+step 1000  loss 1.703  val 1.704  39s
+step 1250  loss 1.651  val 1.677  44s
+step 1499  loss 1.671  val 1.676  52s
+exported <out>/qs_cuda_s0\packed.pt (250 KiB: 2-bit ternary weights, fp16 embedding)
+  tiny > yiit
+  bittern > nrettib
+  ternary > yranret
+held-out accuracy (exact reversal of 200 words never seen in training): 188/200 = 94.0% (4-6 letters 56/57, 7-9 letters 56/58, 10-12 letters 76/85)
+
+====================================================================================================
+$ python examples/quickstart.py --device cuda --fast --seed 1
+====================================================================================================
+model: 0.86M parameters; training state held between steps: 1.71 MiB (2.08 bytes per parameter)
+step    0  loss 4.191  val 4.186  8s
+step  250  loss 2.594  val 2.569  13s
+step  500  loss 1.762  val 1.801  19s
+step  750  loss 1.702  val 1.690  24s
+step 1000  loss 1.694  val 1.680  30s
+step 1250  loss 1.658  val 1.668  35s
+step 1499  loss 1.667  val 1.667  41s
+exported <out>/qs_cuda_s1\packed.pt (250 KiB: 2-bit ternary weights, fp16 embedding)
+  tiny > ynit
+  bittern > nrettib
+  ternary > yranret
+held-out accuracy (exact reversal of 200 words never seen in training): 196/200 = 98.0% (4-6 letters 57/57, 7-9 letters 58/58, 10-12 letters 81/85)
+
+====================================================================================================
+$ python examples/quickstart.py --device cuda --fast --seed 2
+====================================================================================================
+model: 0.86M parameters; training state held between steps: 1.71 MiB (2.08 bytes per parameter)
+step    0  loss 4.176  val 4.168  9s
+step  250  loss 2.404  val 2.423  17s
+step  500  loss 1.906  val 1.898  28s
+step  750  loss 1.690  val 1.701  37s
+step 1000  loss 1.684  val 1.678  42s
+step 1250  loss 1.685  val 1.671  47s
+step 1499  loss 1.645  val 1.669  52s
+exported <out>/qs_cuda_s2\packed.pt (250 KiB: 2-bit ternary weights, fp16 embedding)
+  tiny > ynit
+  bittern > nrettib
+  ternary > yranret
+held-out accuracy (exact reversal of 200 words never seen in training): 200/200 = 100.0% (4-6 letters 57/57, 7-9 letters 58/58, 10-12 letters 85/85)
+
+====================================================================================================
+$ python examples/quickstart.py   (defaults: CPU, seed 0; OMP_NUM_THREADS=4, alongside the GPU runs)
+====================================================================================================
+model: 0.86M parameters; training state held between steps: 1.71 MiB (2.08 bytes per parameter)
+step    0  loss 4.177  val 4.174  0s
+step  250  loss 2.764  val 2.777  47s
+step  500  loss 2.203  val 2.205  93s
+step  750  loss 1.750  val 1.714  139s
+step 1000  loss 1.687  val 1.678  192s
+step 1250  loss 1.643  val 1.670  250s
+step 1499  loss 1.666  val 1.668  298s
+exported runs\quickstart\packed.pt (250 KiB: 2-bit ternary weights, fp16 embedding)
+  tiny > ynit
+  bittern > nrettib
+  ternary > yranret
+held-out accuracy (exact reversal of 200 words never seen in training): 190/200 = 95.0% (4-6 letters 47/57, 7-9 letters 58/58, 10-12 letters 85/85)
+
+====================================================================================================
+$ python train_real.py --data data_ts8k --d_model 256 --n_layers 8 --n_heads 4 --ffn_dim 768 --seq_len 256 --batch 64 --steps 2000 --warmup 200 --lr 3e-3 --act_bits 4 --eval_every 500 --eval_iters 40 --log_every 100 --device cuda --fast --seed 1337
+====================================================================================================
+speed: compiled layers on, fused optimizer kernel on, clip global/auto, block recompute off
+params: ternary=6.82M  embed/head=2.10M  other_fp=12.5K  | peak lr 0.003
+real S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight
+training state, whole model (gradient excluded): 19.4 MB vs 102.1 MB for fp32 AdamW (5.26x)
+[eval] step     0  val 9.0573  ppl  8581.23  A4  zeros 0.286  dead 0.000 (L1 0.00)  state 19.4 MB  peak 550 MB (cuda_max_allocated)
+step     0  loss 9.0519  lr 1.50e-05  wd 0.10  gnorm 3.49  0.5k tok/s  passes 2  peak 1380 MB
+step   100  loss 4.9747  lr 1.51e-03  wd 0.10  gnorm 1.77  167.8k tok/s  passes 2  peak 1380 MB
+step   200  loss 3.6870  lr 3.00e-03  wd 0.10  gnorm 1.04  170.8k tok/s  passes 2  peak 1380 MB
+step   300  loss 3.1763  lr 2.95e-03  wd 0.10  gnorm 1.03  170.0k tok/s  passes 2  peak 1380 MB
+step   400  loss 2.7879  lr 2.79e-03  wd 0.10  gnorm 0.79  182.5k tok/s  passes 2  peak 1380 MB
+[eval] step   500  val 2.6025  ppl    13.50  A4  zeros 0.266  dead 0.004 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+step   500  loss 2.6120  lr 2.55e-03  wd 0.10  gnorm 0.66  185.5k tok/s  passes 2  peak 1380 MB
+step 574: clip schedule: one backward pass from the next step
+step   600  loss 2.5682  lr 2.26e-03  wd 0.10  gnorm 0.61  194.1k tok/s  passes 1  peak 1380 MB
+step   700  loss 2.3216  lr 1.94e-03  wd 0.10  gnorm 0.59  259.6k tok/s  passes 1  peak 1380 MB
+step   800  loss 2.2315  lr 1.65e-03  wd 0.10  gnorm 0.56  273.3k tok/s  passes 1  peak 1380 MB
+step   900  loss 2.1829  lr 1.41e-03  wd 0.10  gnorm 0.53  250.9k tok/s  passes 1  peak 1380 MB
+[eval] step  1000  val 2.1500  ppl     8.58  A4  zeros 0.262  dead 0.007 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+step  1000  loss 2.1577  lr 1.25e-03  wd 0.10  gnorm 0.51  242.4k tok/s  passes 1  peak 1380 MB
+step  1100  loss 2.1639  lr 4.50e-04  wd 0.00  gnorm 0.51  245.3k tok/s  passes 1  peak 1380 MB
+step  1200  loss 2.0536  lr 4.03e-04  wd 0.00  gnorm 0.46  249.5k tok/s  passes 1  peak 1380 MB
+step  1300  loss 2.0536  lr 3.57e-04  wd 0.00  gnorm 0.47  245.7k tok/s  passes 1  peak 1380 MB
+step  1400  loss 2.0648  lr 3.10e-04  wd 0.00  gnorm 0.49  293.5k tok/s  passes 1  peak 1380 MB
+[eval] step  1500  val 1.9862  ppl     7.29  A4  zeros 0.262  dead 0.009 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+step  1500  loss 1.9576  lr 2.63e-04  wd 0.00  gnorm 0.51  296.9k tok/s  passes 1  peak 1380 MB
+step  1600  loss 2.0257  lr 2.17e-04  wd 0.00  gnorm 0.49  295.5k tok/s  passes 1  peak 1380 MB
+step  1700  loss 1.9368  lr 1.70e-04  wd 0.00  gnorm 0.49  296.6k tok/s  passes 1  peak 1380 MB
+step  1800  loss 2.0315  lr 1.23e-04  wd 0.00  gnorm 0.48  295.0k tok/s  passes 1  peak 1380 MB
+step  1900  loss 1.8500  lr 7.67e-05  wd 0.00  gnorm 0.47  296.1k tok/s  passes 1  peak 1380 MB
+[eval] step  2000  val 1.9339  ppl     6.92  A4  zeros 0.263  dead 0.010 (L1 0.01)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+export (final step): <out>/lm_exact\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%
+clip: 575 two-pass steps (223 clipped), 0 one-pass steps over the threshold, switches [(574, 'one')]
+compiled lean functions: 14, fell back: 0 []
+done. best val loss (A4) 1.9339  -> <out>/lm_exact
+
+====================================================================================================
+$ python scripts/generate.py <out>/lm_exact/packed.pt --prompt Once
+(intended: --prompt "Once upon a time" --tokens 120 --samples 2; the launcher passed only --prompt Once, so the
+defaults applied: at most 200 tokens, 2 samples, seed 0, temperature 0.8, top-k 50)
+====================================================================================================
+--- sample 1 ---
+Once upon a time, in a big forest, there was a little boy named Tim. Tim was very impatient. He had a friend named Sam. Tim liked to play with Sam. One day, Sam heard a big noise coming from the bushes. Tim was so scared that Sam was scared.
+Tim said, "I can help you, Sam!" Sam looked at Tim and gave him a big hug. Tim smiled and said, "Don't be scared, Sam. I will help you." They both laughed and played together. They had so much fun.
+Together, they played in the park all day. They were very happy. They had so much fun that they had ever had good dreams.
+
+--- sample 2 ---
+Once upon a time, there was a boy named Tim. He had a big, strong dog named Max. They loved to play together all day. Yesterday, Tim saw a big, heavy rock. He knew it was a gift.
+Tim took the rock to Max. He showed it to Max. Max was very happy. He said, "I had fun playing with my new friend." Max was happy too. They played together and had lots of fun.
+As the days went on, Tim and Max were tired. But they didn't know what to do. As they left, they saw that Max was very tired. Lily said, "Max, you are tired. You need to rest." They took their big bag and went back to the big, dark cave.
+In the end, they were happy they had found their fun day. Tim and Max learned that it is good to be careful and not to go to stay warm.
+
+
+====================================================================================================
+$ python train_real.py --data data_ts8k --d_model 256 --n_layers 8 --n_heads 4 --ffn_dim 768 --seq_len 256 --batch 64 --steps 2000 --warmup 200 --lr 3e-3 --act_bits 4 --eval_every 500 --eval_iters 40 --log_every 100 --device cuda --fast --seed 1337 --clip_passes lagged
+====================================================================================================
+speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off
+params: ternary=6.82M  embed/head=2.10M  other_fp=12.5K  | peak lr 0.003
+real S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight
+training state, whole model (gradient excluded): 19.4 MB vs 102.1 MB for fp32 AdamW (5.26x)
+[eval] step     0  val 9.0573  ppl  8581.23  A4  zeros 0.286  dead 0.000 (L1 0.00)  state 19.4 MB  peak 550 MB (cuda_max_allocated)
+step     0  loss 9.0519  lr 1.50e-05  wd 0.10  gnorm 3.49  2.1k tok/s  passes 2  peak 1380 MB
+step   100  loss 5.2761  lr 1.51e-03  wd 0.10  gnorm 1.87  273.4k tok/s  passes 1  peak 1380 MB
+step   200  loss 4.4525  lr 3.00e-03  wd 0.10  gnorm 1.32  292.1k tok/s  passes 1  peak 1380 MB
+step   300  loss 3.5021  lr 2.95e-03  wd 0.10  gnorm 0.73  287.9k tok/s  passes 1  peak 1380 MB
+step   400  loss 3.0057  lr 2.79e-03  wd 0.10  gnorm 0.81  285.4k tok/s  passes 1  peak 1380 MB
+[eval] step   500  val 2.7662  ppl    15.90  A4  zeros 0.265  dead 0.016 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+step   500  loss 2.7702  lr 2.55e-03  wd 0.10  gnorm 0.71  289.0k tok/s  passes 1  peak 1380 MB
+step   600  loss 2.7157  lr 2.26e-03  wd 0.10  gnorm 0.65  293.1k tok/s  passes 1  peak 1380 MB
+step   700  loss 2.4210  lr 1.94e-03  wd 0.10  gnorm 0.57  271.3k tok/s  passes 1  peak 1380 MB
+step   800  loss 2.3171  lr 1.65e-03  wd 0.10  gnorm 0.59  290.2k tok/s  passes 1  peak 1380 MB
+step   900  loss 2.2719  lr 1.41e-03  wd 0.10  gnorm 0.55  299.4k tok/s  passes 1  peak 1380 MB
+[eval] step  1000  val 2.2353  ppl     9.35  A4  zeros 0.262  dead 0.022 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+step  1000  loss 2.2555  lr 1.25e-03  wd 0.10  gnorm 0.59  298.1k tok/s  passes 1  peak 1380 MB
+step  1100  loss 2.2431  lr 4.50e-04  wd 0.00  gnorm 0.54  301.8k tok/s  passes 1  peak 1380 MB
+step  1200  loss 2.1233  lr 4.03e-04  wd 0.00  gnorm 0.49  293.5k tok/s  passes 1  peak 1380 MB
+step  1300  loss 2.1265  lr 3.57e-04  wd 0.00  gnorm 0.54  295.8k tok/s  passes 1  peak 1380 MB
+step  1400  loss 2.1251  lr 3.10e-04  wd 0.00  gnorm 0.53  302.5k tok/s  passes 1  peak 1380 MB
+[eval] step  1500  val 2.0499  ppl     7.77  A4  zeros 0.262  dead 0.023 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+step  1500  loss 2.0063  lr 2.63e-04  wd 0.00  gnorm 0.51  304.3k tok/s  passes 1  peak 1380 MB
+step  1600  loss 2.1012  lr 2.17e-04  wd 0.00  gnorm 0.55  307.5k tok/s  passes 1  peak 1380 MB
+step  1700  loss 1.9995  lr 1.70e-04  wd 0.00  gnorm 0.51  303.1k tok/s  passes 1  peak 1380 MB
+step  1800  loss 2.0790  lr 1.23e-04  wd 0.00  gnorm 0.52  306.9k tok/s  passes 1  peak 1380 MB
+step  1900  loss 1.9174  lr 7.67e-05  wd 0.00  gnorm 0.49  293.8k tok/s  passes 1  peak 1380 MB
+[eval] step  2000  val 1.9917  ppl     7.33  A4  zeros 0.263  dead 0.023 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+export (final step): <out>/lm_lagged\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%
+clip: 20 exact two-pass steps (20 clipped)
+compiled lean functions: 14, fell back: 0 []
+lagged clip: 1980 one-pass lagged steps, 14 spikes (norm above 1.5x the recent maximum and above the threshold)
+done. best val loss (A4) 1.9917  -> <out>/lm_lagged
+
+====================================================================================================
+$ python train_real.py --data data_ts8k --d_model 256 --n_layers 8 --n_heads 4 --ffn_dim 768 --seq_len 256 --batch 64 --steps 2000 --warmup 200 --lr 3e-3 --act_bits 4 --eval_every 500 --eval_iters 40 --log_every 100 --device cuda --fast --seed 1337 --clip_passes lagged --recompute
+====================================================================================================
+speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute on
+params: ternary=6.82M  embed/head=2.10M  other_fp=12.5K  | peak lr 0.003
+real S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight
+training state, whole model (gradient excluded): 19.4 MB vs 102.1 MB for fp32 AdamW (5.26x)
+[eval] step     0  val 9.0573  ppl  8581.23  A4  zeros 0.286  dead 0.000 (L1 0.00)  state 19.4 MB  peak 550 MB (cuda_max_allocated)
+step     0  loss 9.0519  lr 1.50e-05  wd 0.10  gnorm 3.49  2.1k tok/s  passes 2  peak 674 MB
+step   100  loss 5.0229  lr 1.51e-03  wd 0.10  gnorm 1.03  209.1k tok/s  passes 1  peak 674 MB
+step   200  loss 3.7464  lr 3.00e-03  wd 0.10  gnorm 1.55  215.7k tok/s  passes 1  peak 674 MB
+step   300  loss 3.1894  lr 2.95e-03  wd 0.10  gnorm 1.05  225.7k tok/s  passes 1  peak 674 MB
+step   400  loss 2.7740  lr 2.79e-03  wd 0.10  gnorm 0.69  227.2k tok/s  passes 1  peak 674 MB
+[eval] step   500  val 2.6055  ppl    13.54  A4  zeros 0.265  dead 0.013 (L1 0.00)  state 19.4 MB  peak 674 MB (cuda_max_allocated)
+step   500  loss 2.6131  lr 2.55e-03  wd 0.10  gnorm 0.62  193.2k tok/s  passes 1  peak 674 MB
+step   600  loss 2.5674  lr 2.26e-03  wd 0.10  gnorm 0.60  205.3k tok/s  passes 1  peak 674 MB
+step   700  loss 2.3167  lr 1.94e-03  wd 0.10  gnorm 0.55  209.8k tok/s  passes 1  peak 674 MB
+step   800  loss 2.2281  lr 1.65e-03  wd 0.10  gnorm 0.53  198.9k tok/s  passes 1  peak 674 MB
+step   900  loss 2.1763  lr 1.41e-03  wd 0.10  gnorm 0.51  214.5k tok/s  passes 1  peak 674 MB
+[eval] step  1000  val 2.1517  ppl     8.60  A4  zeros 0.263  dead 0.008 (L1 0.00)  state 19.4 MB  peak 674 MB (cuda_max_allocated)
+step  1000  loss 2.1707  lr 1.25e-03  wd 0.10  gnorm 0.51  197.6k tok/s  passes 1  peak 674 MB
+step  1100  loss 2.1673  lr 4.50e-04  wd 0.00  gnorm 0.49  229.0k tok/s  passes 1  peak 674 MB
+step  1200  loss 2.0442  lr 4.03e-04  wd 0.00  gnorm 0.44  239.1k tok/s  passes 1  peak 674 MB
+step  1300  loss 2.0537  lr 3.57e-04  wd 0.00  gnorm 0.46  236.8k tok/s  passes 1  peak 674 MB
+step  1400  loss 2.0626  lr 3.10e-04  wd 0.00  gnorm 0.47  238.8k tok/s  passes 1  peak 674 MB
+[eval] step  1500  val 1.9812  ppl     7.25  A4  zeros 0.263  dead 0.008 (L1 0.01)  state 19.4 MB  peak 674 MB (cuda_max_allocated)
+step  1500  loss 1.9482  lr 2.63e-04  wd 0.00  gnorm 0.48  238.6k tok/s  passes 1  peak 674 MB
+step  1600  loss 2.0272  lr 2.17e-04  wd 0.00  gnorm 0.49  239.2k tok/s  passes 1  peak 674 MB
+step  1700  loss 1.9383  lr 1.70e-04  wd 0.00  gnorm 0.48  215.4k tok/s  passes 1  peak 674 MB
+step  1800  loss 2.0189  lr 1.23e-04  wd 0.00  gnorm 0.47  239.0k tok/s  passes 1  peak 674 MB
+step  1900  loss 1.8576  lr 7.67e-05  wd 0.00  gnorm 0.47  239.6k tok/s  passes 1  peak 674 MB
+[eval] step  2000  val 1.9287  ppl     6.88  A4  zeros 0.263  dead 0.009 (L1 0.01)  state 19.4 MB  peak 674 MB (cuda_max_allocated)
+export (final step): <out>/lm_lagged_recompute\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%
+clip: 20 exact two-pass steps (20 clipped)
+compiled lean functions: 14, fell back: 0 []
+lagged clip: 1980 one-pass lagged steps, 7 spikes (norm above 1.5x the recent maximum and above the threshold)
+done. best val loss (A4) 1.9287  -> <out>/lm_lagged_recompute

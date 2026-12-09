@@ -7,10 +7,10 @@ backward. See tbt/real.py and docs/training.md.
 
 Examples
   # the candidate at full scale (GPU; run only when the GPU is free)
-  python train_real.py --run real_a4 --data data_ts8k --act_bits 4
+  python train_real.py --run real_a4 --data data_ts --act_bits 4
 
   # tiny end-to-end run on CPU
-  python train_real.py --device cpu --data data_ts8k --run real_tiny --d_model 64 --n_layers 2 --n_heads 4 \
+  python train_real.py --device cpu --data data_ts --run real_tiny --d_model 64 --n_layers 2 --n_heads 4 \
       --ffn_dim 192 --seq_len 64 --batch 16 --steps 60 --warmup 10 --eval_every 20 --eval_iters 4 --act_bits 4
 
   # continue an interrupted run from its last checkpoint (same arguments plus --resume)
@@ -19,9 +19,14 @@ Examples
   # write the packed inference file from a checkpoint and verify it
   python train_real.py --export runs/real_tiny/best.pt
 
+  # the fastest configuration (the published speed rows): compiled layers, fused optimizer kernel, lagged clip
+  python train_real.py --run real_a4 --data data_ts --act_bits 4 --fast --clip_passes lagged
+
 Flags shared with train.py keep its names and meanings. Not offered here: --quant none, --no_tie, --accum > 1,
---clip_mode lag, the simulated-layout switches (--lat_round, --grid, --state_bits, --m_bits, --v_bits,
---v_row, --emb_state_bits) and torch.compile. The report lists every difference.
+train.py's --clip_mode lag (a different, per-tensor lagged clip; this script's lagged clip is --clip_passes
+lagged), the simulated-layout switches (--lat_round, --grid, --state_bits, --m_bits, --v_bits,
+--v_row, --emb_state_bits) and whole-model torch.compile (the lean layers are compiled with --fast). The report
+lists every difference.
 """
 import argparse
 import json
@@ -33,7 +38,8 @@ import numpy as np
 import torch
 
 from tbt import Config, TernaryLM
-from tbt.real import RealTrainer, process_memory
+from tbt import lean
+from tbt.real import LaggedClipTrainer, RealTrainer, process_memory
 from train import Batches, lr_wd_at
 
 
@@ -73,11 +79,26 @@ def parse(argv=None):
     ap.add_argument("--m_round", default="sr", choices=["rtn", "sr"])
     ap.add_argument("--lat_beta1", type=float, default=0.9)
     # the real path's own switches
-    ap.add_argument("--clip_passes", default="auto", choices=["auto", "two", "one"],
+    ap.add_argument("--clip_passes", default="auto", choices=["auto", "two", "one", "lagged"],
                     help="auto: two backward passes until the norm has stayed under --clip_margin x --grad_clip for "
-                         "--clip_patience steps, then one; back to two if a one-pass step exceeds the threshold")
+                         "--clip_patience steps, then one; back to two if a one-pass step exceeds the threshold. "
+                         "lagged: exact two-pass clip for the first --clip_exact_steps steps, then one pass on every "
+                         "step, scaled by the largest norm of the previous --clip_lag steps (tbt.real.LaggedClipTrainer; "
+                         "its effect on quality over a full run is not measured)")
     ap.add_argument("--clip_patience", type=int, default=100)
     ap.add_argument("--clip_margin", type=float, default=0.8)
+    ap.add_argument("--clip_lag", type=int, default=3, help="--clip_passes lagged: steps whose largest norm sets the factor")
+    ap.add_argument("--clip_exact_steps", type=int, default=20, help="--clip_passes lagged: exact two-pass steps at the start")
+    ap.add_argument("--fast", action="store_true",
+                    help="compiled lean layers (as TBT_LEAN_FAST=1) and the fused optimizer kernel (one Triton launch per "
+                         "tensor per step; needs CUDA, Triton and bf16 or fp32 block scales; elsewhere the step stays plain PyTorch in its deferred "
+                         "form: same rules, but not bit-equal to a run without --fast). The kernel draws its own random "
+                         "numbers, so a --fast run is to a plain run what another seed is. The status line at the start "
+                         "says whether the kernel is actually in use")
+    ap.add_argument("--recompute", action="store_true",
+                    help="block recomputation (as TBT_LEAN_RECOMPUTE=1): each block keeps only its input between forward "
+                         "and backward and is run a second time in backward. Much less activation memory, about 20%% "
+                         "slower; same arithmetic, so a --recompute run follows a plain run up to GPU nondeterminism")
     ap.add_argument("--emb_m_round", default="sr", choices=["rtn", "sr"], help="rounding of the embedding's 4-bit m")
     ap.add_argument("--scale_dtype", default="bf16", choices=["bf16", "fp16", "fp32"], help="block scales of m and v")
     ap.add_argument("--chunk", type=int, default=1024, help="tokens per chunk of the output head")
@@ -93,7 +114,7 @@ def parse(argv=None):
     ap.add_argument("--eval_every", type=int, default=250)
     ap.add_argument("--eval_iters", type=int, default=40)
     ap.add_argument("--log_every", type=int, default=25)
-    ap.add_argument("--no_compile", action="store_true", help="accepted for compatibility; this path is never compiled")
+    ap.add_argument("--no_compile", action="store_true", help="accepted for compatibility with train.py and ignored (the compiled layers are controlled by --fast)")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--device", default="cuda", help="cpu works for tiny runs")
     return ap.parse_args(argv)
@@ -145,9 +166,18 @@ def main(argv=None):
                  n_heads=args.n_heads, ffn_dim=args.ffn_dim, quant="ternary", act_bits=start_bits,
                  hadamard=args.hadamard, hadamard_layers=args.hadamard_layers, bias=args.bias,
                  ffn_act=args.ffn_act, tie_embeddings=True)
+    lagged = args.clip_passes == "lagged"
+    assert not lagged or args.clip_mode == "global", "--clip_passes lagged needs --clip_mode global"
+    assert not lagged or args.clip_lag >= 1, "--clip_lag must be at least 1"
+    trainer_cls = LaggedClipTrainer if lagged else RealTrainer
+    if args.fast:
+        lean.configure(fast=True)                               # compiled lean layers, as TBT_LEAN_FAST=1
+    if args.recompute:
+        lean.configure(recompute=True)                          # block recomputation, as TBT_LEAN_RECOMPUTE=1
     recipe = dict(lat_bits=args.lat_bits, lat_beta1=args.lat_beta1, regrid_tol=args.regrid_tol, m_round=args.m_round,
                   emb_m_round=args.emb_m_round, scale_dtype=args.scale_dtype, grad_clip=args.grad_clip,
-                  clip_mode=args.clip_mode, clip_passes=args.clip_passes, clip_patience=args.clip_patience,
+                  clip_mode=args.clip_mode, clip_passes="auto" if lagged else args.clip_passes,
+                  clip_patience=args.clip_patience,
                   clip_margin=args.clip_margin, gate_lr_mult=args.gate_lr_mult,
                   gate_layers=tuple(int(i) for i in args.gate_layers.split(",") if i.strip()),
                   chunk=args.chunk, pack=not args.no_pack, fuse=not args.no_fuse, amp=not args.no_autocast)
@@ -158,7 +188,7 @@ def main(argv=None):
     if args.resume:
         ck = torch.load(args.resume, map_location=device, weights_only=False)
         assert ck["cfg"] == {**cfg.to_dict(), "act_bits": ck["cfg"]["act_bits"]}, "--resume: the model arguments differ"
-        trainer = RealTrainer.load(ck, device=device)
+        trainer = trainer_cls.load(ck, device=device)
         rng.bit_generator.state = ck["data_rng"]
         start_step, best = ck["step"], ck["best"]
         print(f"resumed {args.resume} at step {start_step}")
@@ -168,7 +198,17 @@ def main(argv=None):
         del ck
     else:
         # The float model is built on the CPU and converted one matrix at a time, so the device never holds it.
-        trainer = RealTrainer(TernaryLM(cfg), device=device, seed=args.seed, **recipe)
+        trainer = trainer_cls(TernaryLM(cfg), device=device, seed=args.seed, **recipe)
+    if lagged:
+        trainer.lag, trainer.exact_steps = args.clip_lag, args.clip_exact_steps
+    if args.fast:
+        trainer.set_fast(True)                                  # not stored in checkpoints, so set after a resume too
+    # what actually runs, not only what was asked for: the kernel needs CUDA, Triton and bf16 or fp32 block scales
+    kernel = args.fast and all(e.state._use_kernel() for e in trainer.layers)
+    why = "" if kernel or not args.fast else " (requested, but not available here: needs CUDA, Triton and bf16 or fp32 block scales)"
+    print(f"speed: compiled layers {'on' if lean.configure()['fast'] else 'off'}, fused optimizer kernel "
+          f"{'on' if kernel else 'off'}{why}, clip {trainer.clip.mode}/{'lagged' if lagged else trainer.clip.passes}, "
+          f"block recompute {'on' if lean.configure()['recompute'] else 'off'}")
     if str(device).startswith("cuda"):
         torch.cuda.reset_peak_memory_stats(device)
 
@@ -211,6 +251,8 @@ def main(argv=None):
                    "lat_edge": ws["lat_edge"], "regrids": ws["regrids"], "wstats": ws["wstats"],
                    "state_bytes": trainer.stored_bytes()["total"], "peak_mem": pk, "peak_mem_kind": how,
                    "clip_two_pass_steps": trainer.clip.two_pass_steps, "clip_missed": len(trainer.clip.missed)}
+            if lagged:   # lagged steps bypass ClipSchedule: their record is the trainer's own
+                rec.update(lagged_steps=getattr(trainer, "lagged_steps", 0), lag_spikes=getattr(trainer, "spikes", 0))
             print(f"[eval] step {step:5d}  val {vl:.4f}  ppl {math.exp(vl):8.2f}  A{model.cfg.act_bits}"
                   f"  zeros {ws['zero_frac']:.3f}  dead {np.mean(dead):.3f} (L1 {dead[1] if len(dead) > 1 else 0:.2f})"
                   f"  state {rec['state_bytes'] / 2 ** 20:.1f} MB  peak {pk / 2 ** 20:.0f} MB ({how})")
@@ -267,8 +309,17 @@ def main(argv=None):
               f"top-1 agreement {agree * 100:.2f}%")
         log.write(json.dumps({"step": step, "export_max_logit_diff": diff, "export_top1_agree": agree}) + "\n")
     c = trainer.clip
-    print(f"clip: {c.two_pass_steps} two-pass steps ({c.clipped_steps} clipped), {len(c.missed)} one-pass steps over "
-          f"the threshold, switches {c.switches}")
+    if lagged:
+        print(f"clip: {c.two_pass_steps} exact two-pass steps ({c.clipped_steps} clipped)")
+    else:
+        print(f"clip: {c.two_pass_steps} two-pass steps ({c.clipped_steps} clipped), {len(c.missed)} one-pass steps over "
+              f"the threshold, switches {c.switches}")
+    if lean.configure()["fast"]:
+        info = lean.fast_info()
+        print(f"compiled lean functions: {len(info['compiled'])}, fell back: {len(info['failed'])} {sorted(info['failed'])}")
+    if lagged:
+        print(f"lagged clip: {getattr(trainer, 'lagged_steps', 0)} one-pass lagged steps, "
+              f"{getattr(trainer, 'spikes', 0)} spikes (norm above 1.5x the recent maximum and above the threshold)")
     print(f"done. best val loss (A{final_bits}) {best:.4f}  -> {run_dir}")
     log.close()
 

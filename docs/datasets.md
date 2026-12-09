@@ -36,7 +36,7 @@ question are removed. Task formats are documented at the top of `examples/algo_d
 | | TinyStories (`data`, `data_ts`) | `data_ts8k` |
 |---|---|---|
 | Source | TinyStoriesV2-GPT4 from the Hugging Face dataset `roneneldan/TinyStories` (https://huggingface.co/datasets/roneneldan/TinyStories) | derived from `data_ts`, no download |
-| Licence | check the source | as TinyStories |
+| Licence | CDLA-Sharing-1.0, as listed on the dataset card | as TinyStories |
 | Prepare | `pip install -e .[data] huggingface_hub`, then `python scripts/prepare_data.py` (validation file only, ~20 MB download, writes `data/`) or `python scripts/prepare_data.py --full --out data_ts --val_frac 0.01` (training file, ~2.2 GB download) | `python scripts/shrink_vocab.py --src data_ts --dst data_ts8k --vocab 8192` |
 | Tokeniser | GPT-2 BPE via tiktoken (vocabulary 50,257) | the 8,191 most frequent GPT-2 ids, others mapped to `<unk>` (99.87% coverage) |
 | Size on disk | `data_ts`: 1.1 GB (536M training tokens, 5.4M validation) | 1.1 GB |

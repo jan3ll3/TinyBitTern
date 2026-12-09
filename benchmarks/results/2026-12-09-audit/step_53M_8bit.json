@@ -1,0 +1,199 @@
+{
+ "shape": "full",
+ "opt": "fp32",
+ "batch": 32,
+ "seq": 512,
+ "gpu_before": {
+  "read": true,
+  "util_pct": 2.0,
+  "used_mib": 752.0,
+  "time": "2026-12-09 15:05:19"
+ },
+ "idle_mib": 2048.0,
+ "quiet_before": true,
+ "runs": [
+  {
+   "shape": "full",
+   "opt": "fp32",
+   "mode": "default_chunked_8bit",
+   "batch": 32,
+   "seq": 512,
+   "tokens": 16384,
+   "device": "cuda",
+   "torch": "2.11.0+cu128",
+   "data": "data_ts\\train.bin",
+   "reference_options": [
+    "8bit"
+   ],
+   "clip": "global 1.0",
+   "bitsandbytes": "0.50.2",
+   "loss_after_2_steps": 10.152920722961426,
+   "first_steps_s": [
+    19.6,
+    0.2
+   ],
+   "cold_peak_alloc_gib": 4.063289642333984,
+   "cold_peak_reserved_gib": 4.283203125,
+   "rest_alloc_before_gc_gib": 0.31847572326660156,
+   "rest_alloc_gib": 0.31847572326660156,
+   "step_s": {
+    "median": 0.198420000000624,
+    "min": 0.19546949999494245,
+    "p10": 0.19615689999773167,
+    "p90": 0.19999580000148853,
+    "n": 15
+   },
+   "tok_per_s": 82572.32133831507,
+   "tok_per_s_p10_p90": [
+    81921.72035551775,
+    83524.97414156454
+   ],
+   "phase_s": {
+    "data": 0.0005029999956605025,
+    "forward": 0.10948379999899771,
+    "backward": 0.0818206999974791,
+    "clip": 0.0019882999986293726,
+    "optimizer": 0.007611599998199381
+   },
+   "phase_sum_s": 0.2011969999948633,
+   "peak_alloc_gib": 3.452472686767578,
+   "peak_reserved_gib": 4.283203125,
+   "fwd_bwd_full_s": [
+    0.10893769999529468,
+    0.0804511000023922
+   ],
+   "fwd_bwd_body_s": [
+    0.033136099998955615,
+    0.07550089999858756
+   ],
+   "head_and_loss_s": [
+    0.07580159999633906,
+    0.004950200003804639
+   ],
+   "compile": {
+    "frames_ok": 3,
+    "frames_total": 3,
+    "unique_graphs": 3,
+    "graph_breaks": {},
+    "generated_kernels": 277
+   },
+   "ok": true,
+   "device_used_gib_end": 5.415771484375,
+   "reserved_gib_end": 4.283203125,
+   "wall_s": 60.8,
+   "gpu_after": {
+    "read": true,
+    "util_pct": 7.0,
+    "used_mib": 839.0,
+    "time": "2026-12-09 15:06:25"
+   }
+  },
+  {
+   "shape": "full",
+   "opt": "fp32",
+   "mode": "default_chunked_8bit_oib_ckpt",
+   "batch": 32,
+   "seq": 512,
+   "tokens": 16384,
+   "device": "cuda",
+   "torch": "2.11.0+cu128",
+   "data": "data_ts\\train.bin",
+   "reference_options": [
+    "8bit",
+    "ckpt",
+    "oib"
+   ],
+   "clip": "none",
+   "bitsandbytes": "0.50.2",
+   "loss_after_2_steps": 10.150802612304688,
+   "first_steps_s": [
+    12.53,
+    0.25
+   ],
+   "cold_peak_alloc_gib": 1.6227378845214844,
+   "cold_peak_reserved_gib": 2.03125,
+   "rest_alloc_before_gc_gib": 0.31841468811035156,
+   "rest_alloc_gib": 0.31841468811035156,
+   "step_s": {
+    "median": 0.23777449999761302,
+    "min": 0.23538460000418127,
+    "p10": 0.23608909999893513,
+    "p90": 0.2421498000039719,
+    "n": 15
+   },
+   "tok_per_s": 68905.62276511769,
+   "tok_per_s_p10_p90": [
+    67660.59686909201,
+    69397.52830636357
+   ],
+   "phase_s": {
+    "data": 0.00047449999692616984,
+    "forward": 0.11003139999957057,
+    "backward": 0.12732780000078492,
+    "clip": 4.199995601084083e-06,
+    "optimizer": 2.9000002541579306e-06
+   },
+   "phase_sum_s": 0.2380607000013697,
+   "peak_alloc_gib": 1.1425180435180664,
+   "peak_reserved_gib": 2.03125,
+   "fwd_bwd_full_s": [
+    0.11051859999861335,
+    0.11571239999466343
+   ],
+   "fwd_bwd_body_s": [
+    0.03430059999664081,
+    0.07756119999976363
+   ],
+   "head_and_loss_s": [
+    0.07621800000197254,
+    0.0381511999948998
+   ],
+   "compile": {
+    "frames_ok": 3,
+    "frames_total": 3,
+    "unique_graphs": 3,
+    "graph_breaks": {},
+    "generated_kernels": 277
+   },
+   "ok": true,
+   "device_used_gib_end": 4.531005859375,
+   "reserved_gib_end": 3.3984375,
+   "wall_s": 53.5,
+   "gpu_after": {
+    "read": true,
+    "util_pct": 6.0,
+    "used_mib": 791.0,
+    "time": "2026-12-09 15:07:24"
+   }
+  }
+ ],
+ "summary": {
+  "default_chunked_8bit": {
+   "tok_per_s_median": 82572.32133831507,
+   "tok_per_s_range": [
+    82572.32133831507,
+    82572.32133831507
+   ],
+   "peak_alloc_gib": 3.452472686767578,
+   "peak_reserved_gib": 4.283203125,
+   "runs": 1,
+   "cold_peak_alloc_gib": 4.063289642333984,
+   "cold_peak_reserved_gib": 4.283203125,
+   "device_used_gib_end": 5.415771484375
+  },
+  "default_chunked_8bit_oib_ckpt": {
+   "tok_per_s_median": 68905.62276511769,
+   "tok_per_s_range": [
+    68905.62276511769,
+    68905.62276511769
+   ],
+   "peak_alloc_gib": 1.1425180435180664,
+   "peak_reserved_gib": 2.03125,
+   "runs": 1,
+   "cold_peak_alloc_gib": 1.6227378845214844,
+   "cold_peak_reserved_gib": 2.03125,
+   "device_used_gib_end": 4.531005859375
+  }
+ },
+ "chunk": 1024
+}

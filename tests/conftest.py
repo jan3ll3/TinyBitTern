@@ -40,6 +40,7 @@ def run_python(args, tmp_path: Path, *, gpu: bool = False, timeout: int = 1800, 
     env["TORCHINDUCTOR_CACHE_DIR"] = str(tmp_path / "inductor_cache")
     env["TRITON_CACHE_DIR"] = str(tmp_path / "triton_cache")
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"          # a timed-out script then shows how far it got
     if not gpu:
         env["CUDA_VISIBLE_DEVICES"] = "-1"
     r = subprocess.run([sys.executable, *map(str, args)], cwd=str(cwd or tmp_path), env=env,

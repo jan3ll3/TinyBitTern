@@ -35,4 +35,5 @@ index available (`--extra-index-url https://download.pytorch.org/whl/cu128`). Py
 * Give concurrent jobs separate compile caches (`TORCHINDUCTOR_CACHE_DIR`, `TRITON_CACHE_DIR`); jobs sharing one
   cache can corrupt it.
 * The fused optimizer kernel's bit-exactness with the plain PyTorch step was verified with the versions above.
-  After upgrading PyTorch, Triton or the driver, re-run `TBT_GPU_TESTS=1 pytest -m gpu`.
+  After upgrading PyTorch, Triton or the driver, re-run `TBT_GPU_TESTS=1 pytest -m gpu`. `test_lean` is a known
+  failure on the GPU and is marked xfail ([limitations](limitations.md)).

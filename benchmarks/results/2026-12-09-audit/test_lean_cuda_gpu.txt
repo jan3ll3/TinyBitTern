@@ -1,0 +1,58 @@
+# test_lean.py --device cuda, 2026-12-09, RTX 5060 Ti, after the single-layer checks were given the bounds of the
+# library's run-time check (tests/scripts/test_lean.py in 0.1.1). Command: python tests/scripts/test_lean.py --device cuda
+# Result: sections before the whole-model 4-bit fast-path comparison pass; the bf16 case of the 256-wide, 8-layer
+# model fails (fast and default path gradients differ, 1 - cosine 0.25 against a bound of 0.05). Cause not found.
+
+W1209 20:38:12.281000 27596 <site-packages>/torch\_inductor\utils.py:1731] [17/0] Not enough SMs 
+to use max_autotune_gemm mode
+ 
+<site-packages>/torch\_inductor\compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 
+matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for 
+better performance.
+  warnings.warn(
+<site-packages>/torch\_inductor\lowering.py:7836: UserWarning: 
+Online softmax is disabled on the fly since Inductor decides to
+split the reduction. Cut an issue to PyTorch if this is an
+important use case and you want to speed it up with online
+softmax.
+
+  warnings.warn(
+4-bit code packing round trip: ok
+layer alone vs BitLinear, 80 cases (sizes, Hadamard, bias, A4/A4-packed/A8/A16): forward bit-identical; worst gradient error 0.0e+00 with the latent, 2.7e-07 from codes + callback   (1.1s)
+layer with fused inputs (merge_heads, relu2_gate): ok
+relu2_gate: saves gate and up only; gradient error 0.0e+00
+lean_rmsnorm: gradient error 0.0e+00
+chunked_ce vs F.cross_entropy(F.linear): chunks 1..all, ignore_index, scaled backward; gradient error 1.6e-06
+chunked_ce on_embed_grad: called once in forward with the stashed gradient, bit-identical; nothing stashed; no call under no_grad
+whole model vs model(x, y)  proxy {}                                                             loss rel err 2.1e-07  worst gradient error 8.8e-07
+whole model vs model(x, y)  proxy {'bias': True}                                                 loss rel err 0.0e+00  worst gradient error 8.7e-07
+whole model vs model(x, y)  proxy {'hadamard': True}                                             loss rel err 1.1e-07  worst gradient error 1.2e-06
+whole model vs model(x, y)  proxy {'hadamard': True, 'hadamard_layers': 'all', 'bias': True}     loss rel err 0.0e+00  worst gradient error 1.0e-06
+whole model vs model(x, y)  proxy {'act_bits': 8, 'hadamard': True, 'bias': True}                loss rel err 1.0e-07  worst gradient error 1.1e-06
+whole model vs model(x, y)  odd   {}                                                             loss rel err 1.4e-07  worst gradient error 8.5e-07
+whole model vs model(x, y)  odd   {'bias': True}                                                 loss rel err 1.4e-07  worst gradient error 8.0e-07
+whole model vs model(x, y)  odd   {'hadamard': True}                                             loss rel err 0.0e+00  worst gradient error 5.3e-07
+whole model vs model(x, y)  odd   {'hadamard': True, 'hadamard_layers': 'all', 'bias': True}     loss rel err 6.9e-08  worst gradient error 7.0e-07
+whole model vs model(x, y)  odd   {'act_bits': 8, 'hadamard': True, 'bias': True}                loss rel err 0.0e+00  worst gradient error 6.4e-07
+  (3.0s; every parameter, 2 seeds, 3 storage variants: int8 codes / packed / packed + fused)
+whole model, codes only + weight-gradient callback, vs exact-product autograd reference: worst gradient error 8.8e-07
+observation, codes-only forward vs the unmodified model (proxy, 4 seeds): loss rel diff / worst gradient diff: 6e-04 / 6e-01, 2e-04 / 5e-01, 9e-04 / 8e-01, 1e-04 / 1e+00
+bf16 autocast, layer alone: output bit-identical and bf16; saved = input reference + packed codes + per-token scalars; gradient error 0.0e+00
+bf16 autocast, whole model proxy: loss 9.062221 vs 9.062221; worst gradient error 1.6e-02, 2/66 tensors bit-identical; autograd vs itself with a 1e-6 nudge: 1.4e-02
+bf16 autocast, whole model odd  : loss 6.950840 vs 6.950839; worst gradient error 8.8e-03, 0/26 tensors bit-identical; autograd vs itself with a 1e-6 nudge: 4.5e-03
+block recomputation vs none, float latents: 40 cases (proxy and odd shapes, Hadamard, bias, int8 / packed / packed + fused, fp32 and bf16 autocast): loss bit-identical; 2368 of 2368 gradient tensors bit-identical, worst difference 0.0e+00   (3.4s)
+block recomputation, codes only + callbacks, two passes with retain_graph: 8 cases: one callback per layer per pass, same order; codes read again only before the layer's update; 1368 of 1368 gradient tensors bit-identical (each pass vs no recomputation, pass 2 vs pass 1)   (1.4s)
+lean_forward on_embed_grad: callback gradient + autograd's lookup gradient = the embedding gradient; other gradients unchanged
+fast path self-check: float packing gives the same bytes; a compiled result 1% off is caught and replaced by the default result; the GPU packing fault (low nibble without +8) is caught; one flipped code passes; integer-arithmetic bf16 rounding equals the cast
+fast path [inductor], one layer, 10 cases (5 layer kinds, fp32 and bf16 autocast): codes that differ 177 of 1584744; scales 3.5e-03; output where codes agree 4.4e-07; backward on identical saved state 7.8e-03; forward bit-identical (output, codes, scales) in 0 of 10 (required in 0)   (16.5s)
+fast path, whole model without the activation quantizer, fp32, float latents and the real-path configuration (codes from a source, weight gradients to a callback): worst gradient difference 2.4e-06 (bound 1e-04)   (72.4s)
+fast path, whole model, 4-bit, real-path configuration, odd   fp32: fast vs default: loss 0.0e+00, 1 - cosine of the whole gradient 6.4e-15, worst tensor 6.5e-07 | default vs default, embedding one fp32 ulp up: 0.0e+00, 3.3e-15, 1.4e-06 | one bf16 ulp on 0.1%: 8.9e-07, 1.4e-09, 2.2e-03
+fast path, whole model, 4-bit, real-path configuration, odd   bf16: fast vs default: loss 1.5e-05, 1 - cosine of the whole gradient 1.6e-04, worst tensor 6.9e-02 | default vs default, embedding one fp32 ulp up: 0.0e+00, 0.0e+00, 1.9e-07 | one bf16 ulp on 0.1%: 1.2e-06, 1.1e-07, 6.8e-03
+fast path, whole model, 4-bit, real-path configuration, proxy fp32: fast vs default: loss 0.0e+00, 1 - cosine of the whole gradient 1.7e-13, worst tensor 8.2e-07 | default vs default, embedding one fp32 ulp up: 0.0e+00, 2.2e-13, 9.7e-07 | one bf16 ulp on 0.1%: 1.1e-07, 2.4e-05, 5.3e-02
+fast path, whole model, 4-bit, real-path configuration, proxy bf16: fast vs default: loss 1.1e-04, 1 - cosine of the whole gradient 2.5e-01, worst tensor 1.1e+00 | default vs default, embedding one fp32 ulp up: 0.0e+00, 1.1e-05, 8.4e-03 | one bf16 ulp on 0.1%: 4.3e-06, 3.1e-05, 9.8e-03
+Traceback (most recent call last):
+  File "test_lean.py", line 1013, in <module>
+    assert f[0] <= lim_l and f[1] <= lim_c, "the fast path is further from the default path than a few code flips 
+explain"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: the fast path is further from the default path than a few code flips explain

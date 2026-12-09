@@ -1,0 +1,261 @@
+Follow-up GPU checks for TinyBitTern 0.1.1, 2026-12-09, RTX 5060 Ti 16 GB, Windows 11, PyTorch 2.11.0+cu128,
+triton-windows 3.9.0, release code. One job at a time, 14.5 minutes in all. Paths are replaced by <out>, <repo>, <path>.
+
+Commands:
+  fp32 state (fp32 latent weights, fp32 AdamW):  python train.py --data data_ts8k --out_dir <out> --d_model 256 --n_layers 8 --n_heads 4 --ffn_dim 768 --seq_len 256 --batch 64 --steps 2000 --warmup 200 --lr 3e-3 --act_bits 4 --eval_every 500 --eval_iters 40 --log_every 100 --device cuda --run fp32_s<seed> --seed <seed>
+  packed state (exact clip, default):            python train_real.py --data data_ts8k --out_dir <out> --d_model 256 --n_layers 8 --n_heads 4 --ffn_dim 768 --seq_len 256 --batch 64 --steps 2000 --warmup 200 --lr 3e-3 --act_bits 4 --eval_every 500 --eval_iters 40 --log_every 100 --device cuda --fast --run packed_s<seed> --seed <seed>
+  (packed seed 1337 is the proof-of-learning run train_real_6.8M_exact.jsonl)
+  NaN check: a script that steps one 256 x 512 PackedTernaryState once with a gradient holding one NaN, inf, 1e20 or 1e10
+             element, with fast=False (plain CUDA step) and fast=True (fused kernel), then three clean steps
+  python tests/scripts/test_packed_opt.py --device cuda
+  python tests/scripts/test_lean.py --device cuda
+  python tests/scripts/test_real.py --device cuda --skip_compare --skip_cli
+  memory with the allocator cache emptied before the steady peak is reset (torch.cuda.empty_cache() before
+  torch.cuda.reset_peak_memory_stats(), added through a sitecustomize hook; stepprof.py itself unchanged):
+    python benchmarks/stepprof.py --shape full --opt fp32 --device cuda --warmup 20 --steps 15 --idle_mib 2048 --modes default_chunked_8bit_oib_ckpt
+    TBT_LEAN_RECOMPUTE=1 python benchmarks/stepprof.py --shape full --opt fp32 --device cuda --warmup 20 --steps 15 --idle_mib 2048 --modes real_lagged
+
+===== train.py fp32 state, seed 1337
+[eval] step     0  val 9.0488  ppl  8508.00  A4  zeros 0.310  dead 0.000 (L1 0.00)
+[eval] step   500  val 2.5848  ppl    13.26  A4  zeros 0.331  dead 0.007 (L1 0.00)
+[eval] step  1000  val 2.1391  ppl     8.49  A4  zeros 0.335  dead 0.034 (L1 0.09)
+[eval] step  1500  val 1.9828  ppl     7.26  A4  zeros 0.335  dead 0.039 (L1 0.14)
+[eval] step  2000  val 1.9332  ppl     6.91  A4  zeros 0.336  dead 0.038 (L1 0.14)
+done. best val loss (A4) 1.9332  -> <out>\fp32_s1337
+
+===== train_real.py packed, seed 1338
+[eval] step     0  val 9.0667  ppl  8662.03  A4  zeros 0.286  dead 0.000 (L1 0.00)  state 19.4 MB  peak 550 MB (cuda_max_allocated)
+[eval] step   500  val 2.6396  ppl    14.01  A4  zeros 0.266  dead 0.001 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+[eval] step  1000  val 2.1591  ppl     8.66  A4  zeros 0.262  dead 0.003 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+[eval] step  1500  val 1.9928  ppl     7.34  A4  zeros 0.262  dead 0.004 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+[eval] step  2000  val 1.9390  ppl     6.95  A4  zeros 0.263  dead 0.004 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+export (final step): <out>\packed_s1338\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%
+clip: 558 two-pass steps (211 clipped), 0 one-pass steps over the threshold, switches [(557, 'one')]
+compiled lean functions: 14, fell back: 0 []
+done. best val loss (A4) 1.9390  -> <out>\packed_s1338
+
+===== train.py fp32 state, seed 1338
+[eval] step     0  val 9.0683  ppl  8676.16  A4  zeros 0.310  dead 0.000 (L1 0.00)
+[eval] step   500  val 2.5259  ppl    12.50  A4  zeros 0.330  dead 0.007 (L1 0.01)
+[eval] step  1000  val 2.1055  ppl     8.21  A4  zeros 0.333  dead 0.037 (L1 0.09)
+[eval] step  1500  val 1.9587  ppl     7.09  A4  zeros 0.334  dead 0.050 (L1 0.12)
+[eval] step  2000  val 1.9122  ppl     6.77  A4  zeros 0.335  dead 0.049 (L1 0.13)
+done. best val loss (A4) 1.9122  -> <out>\fp32_s1338
+
+===== train_real.py packed, seed 1339
+[eval] step     0  val 9.0609  ppl  8611.89  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 19.4 MB  peak 550 MB (cuda_max_allocated)
+[eval] step   500  val 2.5746  ppl    13.13  A4  zeros 0.265  dead 0.000 (L1 0.00)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+[eval] step  1000  val 2.1282  ppl     8.40  A4  zeros 0.263  dead 0.009 (L1 0.03)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+[eval] step  1500  val 1.9653  ppl     7.14  A4  zeros 0.262  dead 0.018 (L1 0.07)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+[eval] step  2000  val 1.9143  ppl     6.78  A4  zeros 0.261  dead 0.015 (L1 0.06)  state 19.4 MB  peak 1380 MB (cuda_max_allocated)
+export (final step): <out>\packed_s1339\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%
+clip: 522 two-pass steps (176 clipped), 0 one-pass steps over the threshold, switches [(521, 'one')]
+compiled lean functions: 14, fell back: 0 []
+done. best val loss (A4) 1.9143  -> <out>\packed_s1339
+
+===== train.py fp32 state, seed 1339
+[eval] step     0  val 9.0613  ppl  8614.93  A4  zeros 0.310  dead 0.000 (L1 0.00)
+[eval] step   500  val 2.5216  ppl    12.45  A4  zeros 0.330  dead 0.008 (L1 0.01)
+[eval] step  1000  val 2.0975  ppl     8.15  A4  zeros 0.335  dead 0.052 (L1 0.12)
+[eval] step  1500  val 1.9534  ppl     7.05  A4  zeros 0.336  dead 0.066 (L1 0.18)
+[eval] step  2000  val 1.9055  ppl     6.72  A4  zeros 0.336  dead 0.066 (L1 0.18)
+done. best val loss (A4) 1.9055  -> <out>\fp32_s1339
+
+===== NaN check
+nan   fast=False kernel=False after bad step: {'am': nan, 'nan_scales': 2, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=37452; after 3 clean steps: {'am': nan, 'nan_scales': 2, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+nan   fast=True  kernel=True  after bad step: {'am': 0.014616449363529682, 'nan_scales': 0, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=4636; after 3 clean steps: {'am': 0.014636321924626827, 'nan_scales': 0, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+inf   fast=False kernel=False after bad step: {'am': nan, 'nan_scales': 0, 'inf_scales': 2, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=37452; after 3 clean steps: {'am': nan, 'nan_scales': 1, 'inf_scales': 1, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+inf   fast=True  kernel=True  after bad step: {'am': 0.014616449363529682, 'nan_scales': 0, 'inf_scales': 2, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=4636; after 3 clean steps: {'am': 0.014649422839283943, 'nan_scales': 0, 'inf_scales': 1, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+1e20  fast=False kernel=False after bad step: {'am': 0.014617152512073517, 'nan_scales': 0, 'inf_scales': 1, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=4608; after 3 clean steps: {'am': 0.014641351997852325, 'nan_scales': 0, 'inf_scales': 1, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+1e20  fast=True  kernel=True  after bad step: {'am': 0.01461644284427166, 'nan_scales': 0, 'inf_scales': 1, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=4635; after 3 clean steps: {'am': 0.014636630192399025, 'nan_scales': 0, 'inf_scales': 1, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+1e10  fast=False kernel=False after bad step: {'am': 0.01461714692413807, 'nan_scales': 0, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=4608; after 3 clean steps: {'am': 0.014641336165368557, 'nan_scales': 0, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+1e10  fast=True  kernel=True  after bad step: {'am': 0.014616437256336212, 'nan_scales': 0, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127} ternary changed=4635; after 3 clean steps: {'am': 0.014636614359915257, 'nan_scales': 0, 'inf_scales': 0, 'nan_latent': 0, 'min_code': -128, 'max_code': 127}
+EXIT 0
+
+===== test_packed_opt.py --device cuda
+0. 4-bit pack/unpack round-trips; 16-bit block scales: m rounds up (never below the block max), v to nearest
+1. packed state vs LowBitAdamW(lat 8 midrise sr, m4 sr, v4, regrid_tol 0.05), 250 steps, every step:
+   64x96 (48 full blocks)                 codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 16
+   37x53 (size not a multiple of 128)     codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 15
+   256x768 (multi-threaded kernels)       codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 16
+   48x80, 10x LR and wd 0.5 (rebuilds)    codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 39
+   301 (1-D, 45 padding slots)            codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 15
+   64x96, 6-bit latent                    codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 16
+   64x96, 10-bit latent (int16 codes)     codes, s, g_ref, m, v, ternary(), scale() equal; rebuilds 16
+   beta1 = 0 (no m stored)                equal
+   m round-to-nearest                     equal
+2. packed state with 16-bit block scales vs the simulation with its block scales rounded to 16 bits:
+   torch.bfloat16  equal on 3 shapes, 250 steps each
+   torch.float16   equal on 3 shapes, 250 steps each
+3. 16-bit block scales vs the unchanged simulation (statistical):
+   grad    block      step     absmean  dist to fp32   ternary disagree   latent RMS dist
+   scale   scales     size     ratio    AdamW ratio    (2nd-seed floor)   (2nd-seed floor)
+   1e-03   bfloat16   1.0004   0.9983   1.0012         0.0875 (0.2347)    0.2294 (0.5413)   asserted
+   1e-03   float16    1.0004   1.0003   1.0004         0.0319 (0.2347)    0.1184 (0.5413)   asserted
+   1e-06   bfloat16   0.9997   0.9977   1.0022         0.0851 (0.2318)    0.2235 (0.5358)   asserted
+   1e-06   float16    1.0068   1.0003   1.0002         0.1220 (0.2318)    0.3070 (0.5358)   printed only
+   1e-08   bfloat16   0.9993   0.9984   0.9999         0.0506 (0.1406)    0.1402 (0.3381)   asserted
+   1e-08   float16    1.1082   1.0039   1.0752         0.1413 (0.1406)    0.3445 (0.3381)   printed only
+4. bytes per weight actually stored (512x1536 matrix; sum of tensor nbytes):
+   lat8, bf16 block scales (default)  2.0313  (fp32 AdamW: 12)
+   lat8, fp16 block scales            2.0313  (fp32 AdamW: 12)
+   lat8, fp32 block scales            2.0625  (fp32 AdamW: 12)
+   lat6 (stored in int8)              2.0313  (fp32 AdamW: 12)
+   lat10 (stored in int16)            3.0313  (fp32 AdamW: 12)
+   lat8, no first moment              1.5156  (fp32 AdamW: 12)
+   fp16 weight + m4 + v4 (embedding)  3.0312
+5. PackedAdamW over 3 tensors == the same states stepped one by one; state_dict round-trips; 2.045 bytes/weight
+6a. sr_to_fp16 unbiased: 2005 values x 4000 draws, worst mean error 0.0276 ulp (6 sigma = 0.0474), mean over values -0.00010 ulp
+6b. fp16 weight state (96, 64), chunk None: m and v equal the simulation (lat_bits=32) every step; after 250 steps the fp16 weights are 5.1 ulp RMS from fp32 (bound 7.9), mean +0.00 ulp
+6b. fp16 weight state (37, 53), chunk None: m and v equal the simulation (lat_bits=32) every step; after 250 steps the fp16 weights are 5.1 ulp RMS from fp32 (bound 7.9), mean -0.16 ulp
+7. chunked step (chunk 4096 on 128x256 = 8 chunks) vs the simulation (statistical; v bit-equal):
+   case                              step     absmean  dist to fp32   ternary disagree   rebuilds
+                                     size     ratio    AdamW ratio    (2nd-seed floor)   chunked / simulation
+   LR 2e-4, no rebuild               0.9984   1.0006   0.9985         0.0779 (0.0765)    0 / 0   asserted
+   LR 3e-5, weights pushed outward   0.9965   0.9998   0.9993         0.0472 (0.0489)    4 / 5   asserted
+   LR 3e-5, wd 30 (weights shrink)   0.9988   1.0005   0.9976         0.0259 (0.0260)    2 / 2   asserted
+   stress: LR 2e-3                   1.0004   0.9890   1.0069         0.2308 (0.2360)    14 / 16   printed only
+   stress: LR 2e-2, wd 0.5           1.0416   0.9700   1.0168         0.2671 (0.2625)    25 / 39   printed only
+9a. fast step (fused kernel, Philox numbers) vs the simulation (statistical; v bit-equal):
+   case                              step     absmean  dist to fp32   ternary disagree   rebuilds
+                                     size     ratio    AdamW ratio    (2nd-seed floor)   fast / simulation
+   LR 2e-4, no rebuild               0.9968   1.0010   1.0007         0.0796 (0.0765)    0 / 0   asserted
+   LR 3e-5, weights pushed outward   0.9956   0.9996   0.9996         0.0467 (0.0489)    4 / 5   asserted
+   LR 3e-5, wd 30 (weights shrink)   1.0005   1.0003   0.9975         0.0269 (0.0260)    2 / 2   asserted
+   stress: LR 2e-3                   1.0005   0.9892   1.0148         0.2316 (0.2360)    14 / 16   printed only
+   stress: LR 2e-2, wd 0.5           1.0364   0.9650   1.0240         0.2666 (0.2625)    25 / 39   printed only
+9b. fused kernel with torch's random numbers vs the plain deferred step, every step, everything stored:
+   64x96 (48 full blocks)                 equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   37x53 (size not a multiple of 128)     equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   256x768 (multi-threaded kernels)       equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   48x80, 10x LR and wd 0.5 (rebuilds)    equal; 225 steps in the kernel, 25 rebuilds in plain PyTorch
+   301 (1-D, 45 padding slots)            equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   64x96, 6-bit latent                    equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   64x96, 10-bit latent (int16 codes)     equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   64x96, no first moment                 equal; 238 steps in the kernel, 12 rebuilds in plain PyTorch
+   64x96, m rounded to nearest            equal; 231 steps in the kernel, 19 rebuilds in plain PyTorch
+   64x96, fp32 block scales               equal; 236 steps in the kernel, 14 rebuilds in plain PyTorch
+   1536x512, LR 2e-4 (training-like)      equal; 60 steps in the kernel, 0 rebuilds in plain PyTorch
+9c. fused fp16-weight kernel with torch's random numbers vs the plain step (chunk=None), every step:
+   96x64                                  equal (250 steps)
+   37x53, wd 0.1                          equal (250 steps)
+   512x256                                equal (250 steps)
+   96x64, no first moment                 equal (250 steps)
+   96x64, m rounded to nearest            equal (250 steps)
+   96x64, fp32 block scales               equal (250 steps)
+9d. in-kernel random numbers, 524288 weights x 6 steps: mean rounding error of latent and m within 2.1 sigma of 0 (limit 5); variance 0.996 to 1.003 of the expected; correlation latent-m and step-to-step at most 0.0024 (limit 0.0083)
+     fp16 weights after a pure decay step: every weight on a neighbouring fp16 value, mean error -0.00050 ulp (6 sigma = 0.00414)
+     a run resumed from its state_dict continues identically (40 + 40 steps, 5 rebuilds); another seed gives another run
+9e. ternary: 2.03127 bytes per weight stored; a fused step on 0.79M weights allocates 1024 bytes
+9e. fp16 weight: 3.03125 bytes per weight stored; a fused step on 0.79M weights allocates 0 bytes
+     shared scratch for the kernels' partial sums: 16384 bytes in all
+all packed-optimizer checks passed
+EXIT 0
+
+===== test_lean.py --device cuda
+4-bit code packing round trip: ok
+layer alone vs BitLinear, 80 cases (sizes, Hadamard, bias, A4/A4-packed/A8/A16): forward bit-identical; worst gradient error 0.0e+00 with the latent, 2.7e-07 from codes + callback   (0.9s)
+layer with fused inputs (merge_heads, relu2_gate): ok
+relu2_gate: saves gate and up only; gradient error 0.0e+00
+lean_rmsnorm: gradient error 0.0e+00
+chunked_ce vs F.cross_entropy(F.linear): chunks 1..all, ignore_index, scaled backward; gradient error 1.6e-06
+chunked_ce on_embed_grad: called once in forward with the stashed gradient, bit-identical; nothing stashed; no call under no_grad
+whole model vs model(x, y)  proxy {}                                                             loss rel err 2.1e-07  worst gradient error 8.8e-07
+whole model vs model(x, y)  proxy {'bias': True}                                                 loss rel err 0.0e+00  worst gradient error 8.7e-07
+whole model vs model(x, y)  proxy {'hadamard': True}                                             loss rel err 1.1e-07  worst gradient error 1.2e-06
+whole model vs model(x, y)  proxy {'hadamard': True, 'hadamard_layers': 'all', 'bias': True}     loss rel err 0.0e+00  worst gradient error 1.0e-06
+whole model vs model(x, y)  proxy {'act_bits': 8, 'hadamard': True, 'bias': True}                loss rel err 1.0e-07  worst gradient error 1.1e-06
+whole model vs model(x, y)  odd   {}                                                             loss rel err 1.4e-07  worst gradient error 8.5e-07
+whole model vs model(x, y)  odd   {'bias': True}                                                 loss rel err 1.4e-07  worst gradient error 8.0e-07
+whole model vs model(x, y)  odd   {'hadamard': True}                                             loss rel err 0.0e+00  worst gradient error 5.3e-07
+whole model vs model(x, y)  odd   {'hadamard': True, 'hadamard_layers': 'all', 'bias': True}     loss rel err 6.9e-08  worst gradient error 7.0e-07
+whole model vs model(x, y)  odd   {'act_bits': 8, 'hadamard': True, 'bias': True}                loss rel err 0.0e+00  worst gradient error 6.4e-07
+  (3.0s; every parameter, 2 seeds, 3 storage variants: int8 codes / packed / packed + fused)
+whole model, codes only + weight-gradient callback, vs exact-product autograd reference: worst gradient error 8.8e-07
+observation, codes-only forward vs the unmodified model (proxy, 4 seeds): loss rel diff / worst gradient diff: 6e-04 / 6e-01, 2e-04 / 5e-01, 9e-04 / 8e-01, 1e-04 / 1e+00
+bf16 autocast, layer alone: output bit-identical and bf16; saved = input reference + packed codes + per-token scalars; gradient error 0.0e+00
+bf16 autocast, whole model proxy: loss 9.062221 vs 9.062221; worst gradient error 1.6e-02, 2/66 tensors bit-identical; autograd vs itself with a 1e-6 nudge: 1.4e-02
+bf16 autocast, whole model odd  : loss 6.950840 vs 6.950839; worst gradient error 8.8e-03, 0/26 tensors bit-identical; autograd vs itself with a 1e-6 nudge: 4.5e-03
+block recomputation vs none, float latents: 40 cases (proxy and odd shapes, Hadamard, bias, int8 / packed / packed + fused, fp32 and bf16 autocast): loss bit-identical; 2368 of 2368 gradient tensors bit-identical, worst difference 0.0e+00   (3.9s)
+block recomputation, codes only + callbacks, two passes with retain_graph: 8 cases: one callback per layer per pass, same order; codes read again only before the layer's update; 1368 of 1368 gradient tensors bit-identical (each pass vs no recomputation, pass 2 vs pass 1)   (1.5s)
+lean_forward on_embed_grad: callback gradient + autograd's lookup gradient = the embedding gradient; other gradients unchanged
+fast path self-check: float packing gives the same bytes; a compiled result 1% off is caught and replaced by the default result; the GPU packing fault (low nibble without +8) is caught; one flipped code passes; integer-arithmetic bf16 rounding equals the cast
+EXIT 1
+--- stderr
+<dev>\.venv\Lib\site-packages\torch\_inductor\compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+Traceback (most recent call last):
+  File "<repo>\tests\scripts\test_lean.py", line 912, in <module>
+    a_stats["s"] = max(a_stats["s"], check(tag + " quantizer scale", s1, s0, FAST_TOL, "fast"),
+                                     ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>\tests\scripts\test_lean.py", line 293, in check
+    assert e <= tol, f"{what}: error {e:.2e} > {tol:.0e}"
+           ^^^^^^^^
+AssertionError: fast layer o-like amp=True quantizer scale: error 3.50e-03 > 1e-04
+
+===== test_real.py --device cuda --skip_compare --skip_cli
+
+[    0s] 1. live-tensor scan and stored bytes
+   simulated path, between steps: 24 float tensors of ternary-matrix size (1,277,952 bytes; 8 matrices x fp32 weight, m, v = 24)
+   real path, after conversion, after each of 10 steps (two-pass and one-pass), after eval, save and export:
+   0 float tensors of ternary-matrix size or larger other than the fp16 embedding weight
+   every live tensor with >= 4096 elements, by dtype: {'uint8': 147456, 'int8': 106496, 'float16': 98304}; the packed states account for 352,256 bytes
+   stored: 2.0322 bytes per ternary weight, 3.0312 per embedding weight
+   parameter groups: ternary matrices get the schedule's weight decay, blocks.1.ffn.gate_up the LR multiplier, the embedding and the gains/biases no decay: ok
+   10-bit latent (int16 codes): 3.0322 bytes per ternary weight; trains, exports (max logit diff 0.0e+00); float copies found: 0
+   full-scale shape, vocabulary 8192: 27.26M ternary at 2.0313 bytes/weight = 52.8 MiB, embedding 12.1 MiB, total 65.2 MiB (fp32 AdamW 360.3 MiB, 5.52x); float copies found: 0
+   full-scale shape, vocabulary 50304: 27.26M ternary at 2.0313 bytes/weight = 52.8 MiB, embedding 74.5 MiB, total 127.6 MiB (fp32 AdamW 607.0 MiB, 4.76x); float copies found: 0
+
+[    6s] 2. gradients against plain autograd (fp32, no autocast)
+   tiny, seed 0: loss diff 4.8e-07; worst gradient error 4.7e-07 (blocks.0.attn.qkv.norm.weight); embedding (head + lookup combined) 4.5e-07
+   tiny, seed 1: loss diff 0.0e+00; worst gradient error 4.7e-07 (blocks.0.ffn.down.norm.weight); embedding (head + lookup combined) 4.7e-07
+   odd shape, Hadamard on every layer, bias, seed 0: loss diff 0.0e+00; worst gradient error 1.0e-06 (blocks.0.ffn.gate_up.norm.weight); embedding (head + lookup combined) 2.4e-07
+   odd shape, Hadamard on every layer, bias, seed 1: loss diff 0.0e+00; worst gradient error 5.6e-07 (blocks.1.attn.o.bias); embedding (head + lookup combined) 2.9e-07
+   8-bit activations, seed 0: loss diff 9.5e-07; worst gradient error 4.8e-07 (blocks.0.attn.qkv.norm.weight); embedding (head + lookup combined) 4.2e-07
+   8-bit activations, seed 1: loss diff 4.8e-07; worst gradient error 5.8e-07 (blocks.0.attn.qkv.weight); embedding (head + lookup combined) 4.9e-07
+   SwiGLU arm, seed 0: loss diff 4.8e-07; worst gradient error 6.1e-07 (blocks.0.attn.qkv.norm.weight); embedding (head + lookup combined) 3.6e-07
+   SwiGLU arm, seed 1: loss diff 4.8e-07; worst gradient error 4.5e-07 (blocks.0.ffn.down.weight); embedding (head + lookup combined) 3.3e-07
+   worst over all: 1.0e-06 of the tensor's largest entry (tolerance 2e-5)
+
+[    7s] 3. two-pass clip against torch.nn.utils.clip_grad_norm_
+   tiny, fp32: norms [2.71, 2.469, 2.366] (threshold 1.0, all clipped); norm vs clip_grad_norm_(foreach=False) rel. diff 0.0e+00; differing stored elements after the step [0, 0, 0] of 316,307; vs the default batched norm: rel. diff 0.0e+00, per-tensor norms that differ between the two kernels [4, 2, 4] of 18
+   odd shape, Hadamard, bias, fp32: norms [1.09, 0.794, 0.664] (threshold 0.3, all clipped); norm vs clip_grad_norm_(foreach=False) rel. diff 0.0e+00; differing stored elements after the step [0, 0, 0] of 298,909; vs the default batched norm: rel. diff 0.0e+00, per-tensor norms that differ between the two kernels [5, 9, 7] of 38
+   tiny, bf16 autocast: norms [2.9, 2.849, 2.399] (threshold 1.0, all clipped); norm vs clip_grad_norm_(foreach=False) rel. diff 0.0e+00; differing stored elements after the step [0, 0, 0] of 316,307; vs the default batched norm: rel. diff 0.0e+00, per-tensor norms that differ between the two kernels [1, 3, 4] of 18
+   odd shape, Hadamard, bias, bf16 autocast: norms [1.108, 0.814, 0.695] (threshold 0.3, all clipped); norm vs clip_grad_norm_(foreach=False) rel. diff 0.0e+00; differing stored elements after the step [0, 0, 0] of 298,909; vs the default batched norm: rel. diff 1.1e-07, per-tensor norms that differ between the two kernels [6, 6, 9] of 38
+   clip not binding, 3 steps: two-pass vs one-pass, vs clip_mode none, vs held-gradient reference: differing elements [0, 0, 0]
+   row sums, 240 rows over 1003 of 1003 indices, 20 repeats on cuda: _add_rows identical True (plain index_add_ identical: False); same bits as the CPU's sequential sum: True
+   row sums, 4096 rows over 23 of 768 indices, 20 repeats on cuda: _add_rows identical True (plain index_add_ identical: False); same bits as the CPU's sequential sum: True
+   row sums, 16384 rows over 300 of 8192 indices, 20 repeats on cuda: _add_rows identical True (plain index_add_ identical: False); same bits as the CPU's sequential sum: True
+   tiny, fp32: every gradient computed 9 times from one batch with heavy token repeats: differing elements 0 of 156,480 
+   odd shape, Hadamard, bias, fp32: every gradient computed 9 times from one batch with heavy token repeats: differing elements 0 of 146,604 
+   tiny, bf16 autocast: every gradient computed 9 times from one batch with heavy token repeats: differing elements 0 of 156,480 
+   odd shape, Hadamard, bias, bf16 autocast: every gradient computed 9 times from one batch with heavy token repeats: differing elements 0 of 146,604 
+
+[    9s] 4. automatic switch between two passes and one
+   schedule alone: two passes -> one after 4 calm steps -> back to two at the first step over the threshold (recorded as missed) -> one again after 8 calm steps: ok
+   in training: two passes for steps 0-297 (277 of them clipped), one pass from step 298; threshold forced below the norm at step 301: that step ran unclipped and was recorded (norm 0.671), steps 302-314 ran two passes, one pass again from step 315
+
+[   21s] 5. save, load and continue against an uninterrupted run
+   bf16 autocast: 14 steps vs 7 + save + load + 7: losses equal True, differing stored elements 0 of 316,307, clip schedule equal True, checkpoint 394 kB for 367 kB of state
+   fp32, odd shape: 14 steps vs 7 + save + load + 7: losses equal True, differing stored elements 0 of 298,909, clip schedule equal True, checkpoint 425 kB for 372 kB of state
+   checkpoint loaded with map_location=cuda: generator restored; a checkpoint from the other kind of device: weights and moments loaded exactly, generator seeded anew (the same way each time), flagged, and it steps
+   written on cuda, loaded on cpu: generator restored False, differing stored elements 0, eval loss cuda 6.935209 cpu 6.935209; it steps
+
+[   24s] 6. export to the packed inference format
+   tiny, fp32: max |logit diff| exported vs eval 0.0e+00, top-1 agreement 100.0%; loss exported 6.643902, eval 6.643902, training-mode forward 6.643902; 2.000 bits per ternary weight on disk
+   tiny, bf16 autocast: max |logit diff| exported vs eval 0.0e+00, top-1 agreement 100.0%; loss exported 6.657809, eval 6.657809, training-mode forward 6.657544; 2.000 bits per ternary weight on disk
+   odd shape, Hadamard, bias, fp32: max |logit diff| exported vs eval 0.0e+00, top-1 agreement 100.0%; loss exported 6.910874, eval 6.910875, training-mode forward 6.910875; 2.000 bits per ternary weight on disk
+   odd shape, Hadamard, bias, bf16 autocast: max |logit diff| exported vs eval 0.0e+00, top-1 agreement 100.0%; loss exported 6.921731, eval 6.921731, training-mode forward 6.921932; 2.000 bits per ternary weight on disk
+
+[   25s] all tests passed
+EXIT 0
+
+===== 8-bit Adam reference, cache emptied
+     peak memory during timing: 1.14 GiB allocated, 1.34 reserved
+   summary (median of fresh processes):
+     default_chunked_8bit_oib_ckpt     72.2k tok/s (range 72.2-72.2, 1 runs)   steady peak 1.14 GiB allocated, 1.34 reserved; cold start 1.62 / 2.03; whole GPU at the end 4.54
+
+===== TinyBitTern with block recompute, cache emptied
+   summary (median of fresh processes):
+     real_lagged        69.9k tok/s (range 69.9-69.9, 1 runs)   steady peak 0.92 GiB allocated, 1.10 reserved; cold start 1.52 / 2.20; whole GPU at the end 2.24
+

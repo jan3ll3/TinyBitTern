@@ -18,7 +18,10 @@ reserved memory, for the reference trainer (`train.py` arithmetic, eager or comp
 | `real2`, `real1` | `RealTrainer`, plain PyTorch optimizer step, two or one backward passes |
 | `real1_fopt` | `real1` with the fused Triton optimizer kernel |
 | `real1_fast`, `real2_fast` | fused kernel plus compiled lean layers, one or two backward passes |
-| `real_lagged` | `real1_fast` with a lagged gradient clip; used for the published rows, but its trainer is not included, so this mode does not run from this repository |
+| `real_lagged` | `real1_fast` with the lagged gradient clip (`train_real.py --fast --clip_passes lagged`); used for the published rows |
+| `real1_lean`, `real2_lean` | compiled lean layers without the fused kernel (`TBT_LEAN_FAST=1` without `--fast`), one or two backward passes |
+| `default_chunked` | the compiled reference with the head and cross-entropy in chunks of `--chunk` tokens (`tbt.lean.chunked_ce`), to separate that saving from the low-bit state's |
+| `default_chunked_<options>` | stronger references: `default_chunked` plus any of `8bit` (bitsandbytes AdamW8bit moments; needs `pip install bitsandbytes`), `oib` (optimizer step inside backward, no clip), `ckpt` (activation checkpointing per block), joined by `_`, for example `default_chunked_8bit_oib_ckpt`; `--opt fp32` only; all three measured on the GPU on 2026-12-09 (`8bit` with bitsandbytes 0.50.2) |
 
 ```bash
 # the 2026-12-05 53M comparison (three fresh processes per mode)

@@ -37,8 +37,8 @@ Also recorded: which operand layouts _int_mm and _scaled_mm accept (with the exa
 the INT8 and FP8 forward products equal the integer reference, and one attempt each at NVFP4, MXFP4 and MXFP8
 through torch._scaled_mm_v2.
 
-  python bench/gemm_bench.py                                  # GPU, all shapes, tokens 4096 and 16384
-  python bench/gemm_bench.py --device cpu --sets tiny --tokens 64 --reps 5 --warmup 2      # dry run
+  python benchmarks/gemm_bench.py                                  # GPU, all shapes, tokens 4096 and 16384
+  python benchmarks/gemm_bench.py --device cpu --sets tiny --tokens 64 --reps 5 --warmup 2      # dry run
 """
 from __future__ import annotations
 
