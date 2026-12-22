@@ -26,6 +26,26 @@ def load(path, device):
     return model.to(device).eval(), cfg, ck.get("meta") or {}
 
 
+def remap_decoder(decode, new2old, unk):
+    """Decoder for a small-vocabulary copy (shrink_vocab.py): ids are mapped back to GPT-2 ids and every run between
+    two <unk> is decoded at once. GPT-2's byte-level tokens can split one character over several ids (a curly
+    apostrophe, an emoji), which decoded one id at a time would come out as replacement characters."""
+    def dec(ids):
+        out, run = [], []
+        for i in ids:
+            if i == unk:
+                if run:
+                    out.append(decode(run))
+                    run = []
+                out.append("<unk>")
+            else:
+                run.append(int(new2old[i]))
+        if run:
+            out.append(decode(run))
+        return "".join(out)
+    return dec
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")      # consoles that cannot print every character
     ap = argparse.ArgumentParser()
@@ -37,9 +57,13 @@ def main():
     ap.add_argument("--samples", type=int, default=2)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--loop_iters", type=int, default=None,
+                    help="a looped model: run its core this many times instead of the trained number")
     args = ap.parse_args()
 
     model, cfg, meta = load(args.model, args.device)
+    if args.loop_iters is not None:
+        model.cfg.loop_iters = args.loop_iters               # the forward pass reads the order from the config
     if meta.get("tokenizer", "gpt2") == "byte":
         enc, dec, eot = (lambda s: list(s.encode()), lambda t: bytes(t).decode("utf-8", "replace"), 0)
     else:
@@ -53,7 +77,7 @@ def main():
             old2new = {int(o): n for n, o in enumerate(new2old) if o >= 0}
             unk = meta["unk"]
             enc = (lambda e: lambda s: [old2new.get(t, unk) for t in e(s)])(tk.encode_ordinary)
-            dec = lambda t: "".join("<unk>" if i == unk else tk.decode([int(new2old[i])]) for i in t)  # noqa: E731
+            dec = remap_decoder(tk.decode, new2old, unk)
             eot = meta["eot"]
 
     torch.manual_seed(args.seed)

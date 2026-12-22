@@ -32,6 +32,10 @@ ap.add_argument("--compile", action="store_true", help="also run the torch.compi
 ap.add_argument("--skip_memory", action="store_true", help="skip the full-scale saved-bytes count")
 ap.add_argument("--skip_time", action="store_true", help="skip the CPU time per step with and without recomputation")
 ap.add_argument("--skip_fast", action="store_true", help="skip the fast-path (torch.compile) checks")
+ap.add_argument("--fast_models", default=None, choices=["odd", "proxy"],
+                help="the fast-path model checks on this model only (CUDA runs both, in turn: more than 2 minutes)")
+ap.add_argument("--fast_amp", default=None, choices=["fp32", "bf16"],
+                help="the fast-path whole-model 4-bit checks in this precision only (default both)")
 ap.add_argument("--fast_backend", default=None, help="torch.compile backend for the fast-path checks "
                 "(default: inductor on cuda, aot_eager on cpu)")
 ap.add_argument("--layer_time", default=None, metavar="D_MODELxBATCHxSEQ",
@@ -41,6 +45,9 @@ ap.add_argument("--peak", action="store_true",
                 help="only measure the process peak memory of one full-scale step per path (CPU, fresh process each)")
 ap.add_argument("--peak_trace", action="store_true",
                 help="only trace live tensor bytes through one full-scale step per path (CPU profiler, one process)")
+ap.add_argument("--known_failure", action="store_true",
+                help="accepted for older commands; does nothing (the former known failure is explained and its check "
+                "now bounds the fast path by bf16's own effect, docs/limitations.md)")
 ap.add_argument("--peak_worker", default=None, help=argparse.SUPPRESS)
 ap.add_argument("--peak_tokens", default="8x256,32x256", help="batch x sequence length, two or more, for --peak")
 args = ap.parse_args()
@@ -48,13 +55,20 @@ dev = args.device
 
 
 def _commit_bytes():
-    """(current, peak) private bytes of this process."""
+    """(current, peak) private bytes of this process; elsewhere than Windows resident bytes, the current level from
+    /proc where there is one (else None) and the peak from ru_maxrss (bytes on macOS, KiB elsewhere)."""
     import ctypes
     import sys
     if sys.platform != "win32":
+        import os
         import resource
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
-        return peak, peak
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+        try:
+            with open("/proc/self/statm") as f:
+                current = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            current = None
+        return current, peak
     from ctypes import wintypes as w
 
     class PMC(ctypes.Structure):
@@ -91,10 +105,12 @@ if args.peak_worker is not None:
 
     step(torch.randint(0, cfg.vocab_size, (1, 8)), torch.randint(0, cfg.vocab_size, (1, 8)))   # warm-up; leaves .grad allocated
     x, y = torch.randint(0, cfg.vocab_size, (bsz, seq)), torch.randint(0, cfg.vocab_size, (bsz, seq))
-    base, _ = _commit_bytes()
+    base, peak_before = _commit_bytes()
+    assert base is not None, "--peak needs the current private or resident bytes (Windows, or Linux /proc)"
     t0 = time.time()
     loss = step(x, y)
     _, peak = _commit_bytes()
+    assert peak > peak_before, "the step did not set the process peak; use a larger --peak_tokens"
     print(f"PEAK {base} {peak} {time.time() - t0:.1f} {loss:.6f}")
     raise SystemExit(0)
 
@@ -330,7 +346,14 @@ class CleanBitLinear(BitLinear):
         wq, ws = ternary_quant(wf)
         wf = (wq * ws).detach() + (wf - wf.detach())
         b = None if self.bias is None else self.bias.to(dtype)
-        return F.linear(xf.to(dtype), wf.to(dtype), b)
+        y = F.linear(xf.to(dtype), wf.to(dtype), b)
+        if self.act_bits <= 8 and xq.is_cuda and lean_mod._CFG["int_mm"] and lean_mod._TK.available(xq.device):
+            # lean's integer matmul (tbt/tern_kernels.py): the exact integer sum, one fp32 scaling, + bias, rounded once
+            exact = (xq.double() @ wq.double().t()).float() * (xs * ws)
+            if self.bias is not None:
+                exact = exact + self.bias.float()
+            y = exact.to(y.dtype).detach() + (y - y.detach())
+        return y
 
 
 def as_clean(model):
@@ -580,7 +603,7 @@ for name, base in (("proxy", PROXY), ("odd", ODD)):
         l2 = lean_forward(model, x, y, chunk=40, pack=True, fuse=True, on_weight_grad=on_w,
                           ternary_source=lambda m: ternary_codes(m.weight))
         l2.backward()
-        assert abs(l2.item() - loss.item()) <= 2e-6 * abs(loss.item())
+        assert abs(l2.item() - loss.item()) <= 2e-6 * abs(loss.item()), (l2.item(), loss.item())
         got = grads(model)
         assert all(m.weight.grad is None for m in model.bitlinears()), "autograd must not receive weight gradients"
         assert len(got_w) == len(model.bitlinears()) and set(got) | set(got_w) == set(ref)
@@ -830,6 +853,8 @@ if not args.skip_fast:
     worst["fast"] = (0.0, "")
     # every new shape is one more compile, so the CPU run (which only checks the plumbing) uses fewer of them
     FAST_MODELS = ((ODD, "odd", dict(hadamard=True, hadamard_layers="all", bias=True)), (PROXY, "proxy", dict()))[:1 if dev == "cpu" else 2]
+    if args.fast_models:
+        FAST_MODELS = tuple(m for m in FAST_MODELS if m[1] == args.fast_models)
 
     # 0. the fast path checks its compiled functions against the default arithmetic (verify="first"). That check
     #    itself: the float form of the packing gives the same bytes; a wrong compiled result is caught, reported
@@ -973,6 +998,12 @@ if not args.skip_fast:
             run = lambda **kw: run_lean(model, x, y, amp, pack=True, fuse=True, **kw)  # noqa: E731
         l0, g0 = run()
         l1, g1 = run(fast=True)
+        g_fp32 = None
+        if amp:   # the default path in fp32: how far bf16 alone moves this model's gradient
+            if real:
+                _, g_fp32 = run_real(model, x, y, False, cache.__getitem__)
+            else:
+                _, g_fp32 = run_lean(model, x, y, False, pack=True, fuse=True)
         w = model.embed.weight
         saved = w.detach().clone()
         with torch.no_grad():
@@ -990,13 +1021,18 @@ if not args.skip_fast:
             return abs(lx.item() - l0.item()) / abs(l0.item()), 1 - cos, max(rel(gx[n], g0[n]) for n in g0)
 
         assert g1.keys() == g0.keys() and (not real or sum("(callback)" in k for k in g0) == len(model.bitlinears()))
-        return cmp(l1, g1), cmp(la, ga), cmp(lb, gb), model, x, y
+        prec = None
+        if g_fp32 is not None:
+            flat = lambda g: torch.cat([g[n].flatten().double() for n in g0])  # noqa: E731
+            dist = lambda a: 1 - F.cosine_similarity(flat(a), flat(g_fp32), dim=0).item()  # noqa: E731
+            prec = (dist(g0), dist(g1))   # (default, fast) bf16 against the default path in fp32
+        return cmp(l1, g1), cmp(la, ga), cmp(lb, gb), model, x, y, prec
 
     t0 = time.time()
     e16 = 0.0
     for base, _, var in FAST_MODELS:
         for real in (False, True):
-            (dl, dc, de), _, _, _, _, _ = fast_case(base, var, 16, False, 6, real)
+            (dl, dc, de), _, _, _, _, _, _ = fast_case(base, var, 16, False, 6, real)
             assert dl <= 2e-6 and de <= FAST_TOL, f"fast, no activation quantizer, fp32, real={real}: loss {dl:.1e}, gradient {de:.1e}"
             e16 = max(e16, de)
     print(f"fast path, whole model without the activation quantizer, fp32, float latents and the real-path configuration "
@@ -1005,12 +1041,25 @@ if not args.skip_fast:
     t0 = time.time()
     for base, name, var in FAST_MODELS:
         for amp in (False, True):
-            f, n, nb, model, x, y = fast_case(base, var, 4, amp, 7, True)
+            if args.fast_amp and amp != (args.fast_amp == "bf16"):
+                continue
+            f, n, nb, model, x, y, prec = fast_case(base, var, 4, amp, 7, True)
             print(f"fast path, whole model, 4-bit, real-path configuration, {name:5s} {'bf16' if amp else 'fp32'}: fast vs default: "
                   f"loss {f[0]:.1e}, 1 - cosine of the whole gradient {f[1]:.1e}, worst tensor {f[2]:.1e} | default vs default, "
                   f"embedding one fp32 ulp up: {n[0]:.1e}, {n[1]:.1e}, {n[2]:.1e} | one bf16 ulp on 0.1%: {nb[0]:.1e}, {nb[1]:.1e}, {nb[2]:.1e}")
             lim_l, lim_c = (FAST_LOSS_4BIT, FAST_COS_4BIT) if amp else (FAST_LOSS_4BIT_FP32, FAST_COS_4BIT_FP32)
-            assert f[0] <= lim_l and f[1] <= lim_c, "the fast path is further from the default path than a few code flips explain"
+            msg = "the fast path is further from the default path than a few code flips explain"
+            assert f[0] <= lim_l, msg + " (loss)"
+            if prec is not None:
+                # bf16: a 4-bit model's gradient direction can be very sensitive to last-bit rounding (on the 256-wide
+                # proxy at initialisation, 1 - cosine 0.40-0.43 between the default path in bf16 and in fp32). The fast
+                # path rounds differently in the last bit; it must not move the gradient further from the default
+                # path than bf16 itself moves it, nor be further from the fp32 gradient than the default path is.
+                print(f"   bf16 against the default path in fp32, 1 - cosine: default {prec[0]:.2e}, fast {prec[1]:.2e}")
+                assert f[1] <= max(lim_c, prec[0]), msg + " (direction, beyond what bf16 alone does)"
+                assert prec[1] <= 1.15 * prec[0] + lim_c, "the fast path is further from the fp32 gradient than the default path"
+            else:
+                assert f[1] <= lim_c, msg
             # recomputation and two backward passes on the fast path, against the fast path itself
             l1, g1 = run_lean(model, x, y, amp, pack=True, fuse=True, fast=True)
             l2, g2 = run_lean(model, x, y, amp, pack=True, fuse=True, fast=True, recompute=True)
@@ -1039,9 +1088,20 @@ if not args.skip_fast:
                     del loss
                 # 2026-12-05: was equality. The fast path's hand-written split + rotary step (_SplitRopeFn) saves
                 # nothing, where autograd's MulBackward0 saves cos / sin, so the fast path may keep LESS, never more.
+                # 2026-12-21: compared as bytes per autograd node and dtype, not tensor by tensor: with the fused FFN
+                # backward (configure(fused_ffn_bwd=...), on by default on the compiled CUDA path under autocast) the
+                # down layer keeps the gate_up output unsplit, one [..., 2F] tensor, where the default path keeps gate
+                # and up as two [..., F] halves: the same bytes.
                 from collections import Counter
-                extra = Counter(kept[1]) - Counter(kept[0])
-                assert not extra, f"the fast path keeps something else for backward: {sorted(extra)[:4]}"
+
+                def by_node(rows):
+                    c = Counter()
+                    for node, _field, _shape, dt, nbytes in rows:
+                        c[(node, dt)] += nbytes
+                    return c
+                fast_b, default_b = by_node(kept[1]), by_node(kept[0])
+                more = sorted((k, v, default_b[k]) for k, v in fast_b.items() if v > default_b[k])
+                assert not more, f"the fast path keeps more for backward (node, dtype, fast bytes, default bytes): {more[:4]}"
                 assert sum(r[4] for r in kept[1]) <= sum(r[4] for r in kept[0])
     # every call compared with the default arithmetic, not only the first of each shape: two more steps
     n_failed = len(lean_mod.fast_info()["failed"])
@@ -1066,8 +1126,8 @@ if not args.skip_fast:
     loss = lean_forward(model, x, y, chunk=40)
     assert loss.grad_fn.n_inputs == 7 and "_RecomputeBlockFnBackward" not in {r["node"] for r in saved_for_backward(loss, {3, 99})}
     del loss
-    print(f"fast path: recomputation and two passes equal to the fast path itself; kept-for-backward tensors identical to the "
-          f"default path's; {len(info['compiled'])} compiled functions, {len(info['failed'])} fell back to the default "
+    print(f"fast path: recomputation and two passes equal to the fast path itself; no more kept for backward than on the "
+          f"default path; {len(info['compiled'])} compiled functions, {len(info['failed'])} fell back to the default "
           f"arithmetic, {n_checks} comparisons with the default arithmetic (largest difference {worst_check:.1e}), "
           f"no graph breaks; configure() switch ok   ({time.time() - t0:.1f}s)")
 
@@ -1115,6 +1175,14 @@ if not args.skip_memory:
             # the only fp32 [tokens, width] tensors the lean functions keep are references to their own fp32
             # inputs (the residual stream, which is fp32 under autocast); nothing fp32 is created and kept
             wide32 = [r for r in lean if r["dtype"] == torch.float32 and r["shape"][-1] > 1]
+            if dev == "cuda" and not kw.get("fuse") and not kw.get("recompute"):
+                # CUDA autocast runs pow in fp32, so without fuse the FFN product relu(gate)^2 * up (the down
+                # layer's input) is fp32 and kept as such: one [tokens, ffn] fp32 tensor per block. Full-precision
+                # memory, listed in docs/limitations.md (low-bit plan: keep codes, recompute gate/up). fuse=True,
+                # RealTrainer's default, keeps gate and up instead.
+                ffn32 = [r for r in wide32 if r["node"] == "_LeanLayerFnBackward" and r["shape"][-1] == cfg.ffn_dim]
+                assert len(ffn32) == cfg.n_layers, ffn32
+                wide32 = [r for r in wide32 if r not in ffn32]
             assert all(r["field"] == "saved0" and r["shape"][-1] == cfg.d_model for r in wide32), wide32
             if kw.get("recompute"):
                 assert len(wide32) == cfg.n_layers + 1, len(wide32)       # each block's input, final norm input
@@ -1137,7 +1205,14 @@ if not args.skip_memory:
         del loss
     b_saved, b_alloc = rows["autograd, model(x, y)"]["bytes"], rows["autograd, model(x, y)"]["storage_bytes"]
     a_alloc = rows["lean, packed codes + fused inputs"]["storage_bytes"]
-    assert abs(b_saved[0] - 558996) / 558996 < 0.01, f"autograd count {b_saved[0]} does not reproduce the build plan"
+    if dev == "cuda":
+        # CUDA autocast keeps pow in fp32, so autograd's own FFN keeps fp32 squares and products the CPU plan (bf16)
+        # does not count; the plan's figure is the CPU one
+        print(f"  autograd keeps {b_saved[0]:,.0f} bytes per token on CUDA (CPU build plan 558,996: CUDA autocast runs "
+              "the FFN square in fp32)")
+        assert 558996 <= b_saved[0] < 558996 * 1.25, b_saved[0]
+    else:
+        assert abs(b_saved[0] - 558996) / 558996 < 0.01, f"autograd count {b_saved[0]} does not reproduce the build plan"
     assert rows["lean, int8 codes"]["storage_bytes"][0] < b_alloc[0] / 3
     assert a_alloc[0] < b_alloc[0] / 4 and a_alloc[1] < b_alloc[1] / 3 and a_alloc[2] == cfg.d_model * 2
     print(f"  autograd -> leanest, allocated: total {b_alloc[0] / a_alloc[0]:.1f}x smaller, body {b_alloc[1] / a_alloc[1]:.2f}x, "

@@ -21,29 +21,28 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--device", default="cuda", help="where the verify forward passes run")
     args = ap.parse_args()
     out = args.out or os.path.join(os.path.dirname(args.ckpt), "packed.pt")
+    dev = args.device
 
-    ck = torch.load(args.ckpt, map_location="cuda", weights_only=False)
+    # The device holds at most one full-precision copy of the model, the QAT reference during its forward pass.
+    # The checkpoint stays on the CPU, and the packed model reaches the device as 2-bit codes.
+    ck = torch.load(args.ckpt, map_location="cpu", weights_only=True)    # a train.py checkpoint: no pickled code
     cfg = Config.from_dict(ck["cfg"])
-    qat = TernaryLM(cfg).cuda()
-    qat.load_state_dict(ck["model"])
-    qat.eval()
 
-    packed = TernaryLM(cfg).cuda()
-    packed.load_state_dict(ck["model"])
-    packed.to_packed().eval()
+    def from_checkpoint():
+        m = TernaryLM(cfg)
+        m.load_state_dict(ck["model"], assign=True)     # the checkpoint's tensors themselves: no second CPU copy
+        return m
 
-    # -- verify: packed (integer-exact) vs QAT forward in fp32 -----------------
     torch.backends.cuda.matmul.allow_tf32 = False
-    g = torch.Generator(device="cuda").manual_seed(0)
-    x = torch.randint(0, cfg.vocab_size, (4, min(256, cfg.seq_len)), device="cuda", generator=g)
+    g = torch.Generator(device=dev).manual_seed(0)
+    x = torch.randint(0, cfg.vocab_size, (4, min(256, cfg.seq_len)), device=dev, generator=g)
+
+    packed = from_checkpoint().to_packed().to(dev).eval()     # packed on the CPU, then moved: codes only
     with torch.no_grad():
-        a, _ = qat(x)
         b, _ = packed(x)
-    diff = (a - b).abs().max().item()
-    agree = (a.argmax(-1) == b.argmax(-1)).float().mean().item()
-    print(f"verify: max |logit diff| = {diff:.2e}, top-1 agreement = {agree * 100:.2f}%")
 
     # -- sizes -----------------------------------------------------------------
     sd = {k: v for k, v in packed.state_dict().items()}
@@ -61,14 +60,31 @@ def main():
     # ternary part stays packed uint8; embedding/head goes to fp16; norm gains and scales stay
     # fp32 (tiny, and A4 rounding amplifies their fp16 error into flipped predictions)
     sd = {k: (v.half() if v.is_floating_point() and v.dim() >= 2 else v).cpu() for k, v in sd.items()}
-    torch.save({"cfg": cfg.to_dict(), "model": sd, "meta": ck.get("meta"), "format": "tbt-packed2-v1"}, out)
+    del packed
+    tmp = out + ".tmp"                                  # written whole, then moved: a failed write keeps the old file
+    torch.save({"cfg": cfg.to_dict(), "model": sd, "meta": ck.get("meta"), "format": "tbt-packed2-v1"}, tmp)
+    os.replace(tmp, out)
+    del sd
     print(f"wrote {out}  ({mb(os.path.getsize(out)):.2f} MB on disk; latent fp ckpt was "
           f"{mb(os.path.getsize(args.ckpt)):.2f} MB)")
 
+    # -- verify: packed (integer-exact) vs QAT forward in fp32 -----------------
+    qat = from_checkpoint().to(dev).eval()
+    del ck                                              # qat holds the device copy; the CPU copy is no longer needed
+    with torch.no_grad():
+        a, _ = qat(x)
+    del qat
+    if dev.startswith("cuda"):
+        torch.cuda.empty_cache()
+    diff = (a - b).abs().max().item()
+    agree = (a.argmax(-1) == b.argmax(-1)).float().mean().item()
+    print(f"verify: max |logit diff| = {diff:.2e}, top-1 agreement = {agree * 100:.2f}%")
+
     # sanity: reload from disk into a model built directly in packed form
-    ck2 = torch.load(out, map_location="cuda", weights_only=False)
+    ck2 = torch.load(out, map_location="cpu", weights_only=True)
     m2 = build_packed(Config.from_dict(ck2["cfg"]), {k: v.float() if v.is_floating_point() else v
-                                             for k, v in ck2["model"].items()}).cuda().eval()
+                                             for k, v in ck2["model"].items()}).to(dev).eval()
+    del ck2
     with torch.no_grad():
         c, _ = m2(x)
     print(f"reload check: top-1 agreement with QAT = "

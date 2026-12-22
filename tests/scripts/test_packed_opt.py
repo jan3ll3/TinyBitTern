@@ -671,6 +671,93 @@ else:
     print(f"     shared scratch for the kernels' partial sums: {sum(b.numel() * 4 for b in _SCRATCH.values())} bytes in all")
 
 # ----------------------------------------------------------------------------------------------
+# 9f. the gradient as the trainer hands it over (G1/G2 of the low-bit plan): bf16 straight from the weight-gradient
+#     matmul, the clip factor as `coef`, a `prescale` (the head's 1/n, K5), the norm asked for with `norm=True`.
+#     Asserted, every step, everything stored: the step equals the old sequence g32 = g.float(); g32.mul_(prescale);
+#     n = vector_norm(g32); g32.mul_(coef); step(g32) bit for bit,
+#     on the plain paths (any device) and in the fused kernels (CUDA, torch's random numbers in the plain order); the
+#     returned norm equals vector_norm(g32) exactly on the plain paths and to 2e-6 from the kernels' per-program sums.
+#     With a DriftBank (one host copy per step for many states) the fused steps are unchanged.
+# ----------------------------------------------------------------------------------------------
+from tbt.packed_opt import DriftBank  # noqa: E402
+
+STORED_ALL = ("codes", "s", "g_ref", "m_q", "m_scale", "v_q", "v_scale")
+
+
+def old_sequence(g, coef, pre):
+    g32 = g.float()
+    if pre is not None:
+        g32.mul_(pre)
+    n = torch.linalg.vector_norm(g32)
+    if coef is not None:
+        g32.mul_(coef)
+    return g32, n
+
+
+def check_given(make, keys, steps, label, kernel_vs_plain):
+    worst = 0.0
+    for shape in ((64, 96), (37, 53)):
+        torch.manual_seed(31)
+        w0 = torch.randn(shape, device=dev) * 0.02
+        A, B = make(w0, kernel_vs_plain)
+        for i in range(steps):
+            g = (torch.randn(shape, device=dev) * 1e-3 * (10 ** (i % 3))).to(BF16)
+            coef = None if i % 4 == 0 else torch.tensor(0.3 + 0.1 * (i % 5), device=dev)
+            pre = torch.tensor(1 / 4093, device=dev) if i % 3 == 1 else None    # the head's 1/n (K5)
+            n = A.step(g, 2e-3, 0.1, consume_grad=True, coef=coef, norm=True, prescale=pre)
+            g32, nref = old_sequence(g, coef, pre)
+            B.step(g32, 2e-3, 0.1, consume_grad=True)
+            for st in (A, B):
+                if hasattr(st, "_read_drift"):
+                    st._read_drift()
+            for k in keys:
+                assert torch.equal(getattr(A, k), getattr(B, k)), (label, shape, i, k)
+            if kernel_vs_plain:
+                worst = max(worst, abs(n.item() / nref.item() - 1))
+            else:
+                assert torch.equal(n, nref), (label, shape, i, "norm")
+    assert worst <= 2e-6, (label, worst)
+    print(f"   {label:58s} equal ({steps} steps x 2 shapes); norm {'within %.1e' % worst if kernel_vs_plain else 'bit-equal'}")
+
+
+def tern_pair(w0, kernel):
+    ga, gb = twin_gens(301)
+    if kernel:
+        return (PackedTernaryState.from_latent(w0, generator=ga, fast=True, fast_rng="torch"),
+                PackedTernaryState.from_latent(w0, generator=gb, fast=True, fused=False))
+    return (PackedTernaryState.from_latent(w0, generator=ga), PackedTernaryState.from_latent(w0, generator=gb))
+
+
+def fp16_pair(w0, kernel):
+    (ga, gb), (wa, wb) = twin_gens(302), twin_gens(303)
+    kw = dict(fast=True, fast_rng="torch") if kernel else {}
+    return (PackedFP16State.from_tensor(w0, generator=ga, w_generator=wa, chunk=None, **kw),
+            PackedFP16State.from_tensor(w0, generator=gb, w_generator=wb, chunk=None))
+
+
+print("9f. bf16 gradient + clip factor + norm, against widening, measuring and scaling first:")
+check_given(tern_pair, STORED_ALL, 12, "ternary, plain step", False)
+check_given(fp16_pair, ("w",) + STORED_ALL[3:], 8, "fp16 weight, plain step", False)
+if on_kernel:
+    check_given(tern_pair, STORED_ALL, 12, "ternary, fused kernel (reads bf16, takes coef and the norm)", True)
+    check_given(fp16_pair, ("w",) + STORED_ALL[3:], 8, "fp16 weight, fused kernel", True)
+    # a bank for the drift sums changes nothing: same states, same rebuild decisions, one host copy per step
+    w0, grads, lrs = make_problem((64, 96), seed=304, steps=80)
+    ga, gb = twin_gens(305)
+    A = PackedTernaryState.from_latent(w0, generator=ga, fast=True)
+    B = PackedTernaryState.from_latent(w0, generator=gb, fast=True)
+    bank = DriftBank(3, dev)
+    B.attach_drift_bank(bank, 2)
+    for i, (g, lr) in enumerate(zip(grads, lrs)):
+        A.step(g, lr, 0.1)
+        B.step(g, lr, 0.1)
+        if i % 3:                                     # a step without publish(): the next read publishes itself
+            bank.publish()
+    A._read_drift(), B._read_drift()
+    assert same(A, B, STORED_ALL) is None and A.regrids == B.regrids > 0 and torch.equal(A.am, B.am)
+    print(f"   drift sums through a DriftBank: equal over 80 steps ({A.regrids} rebuilds), with and without publish()")
+
+# ----------------------------------------------------------------------------------------------
 # 10. optional: GPU time of the update at the real shapes, reference step and fast step.
 #     Random gradients, 20 warm-up steps, median of 50, a synchronize on both sides of each.
 #     Run it only when the GPU is otherwise idle.

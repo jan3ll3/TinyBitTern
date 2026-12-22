@@ -37,7 +37,7 @@ sys.path.insert(0, str(HERE.parent))
 import png  # noqa: E402
 from algo_eval import load  # noqa: E402
 from gpulock import ROOT, gpu_lock  # noqa: E402
-from cached import step_cached  # noqa: E402
+from cached import new_cache, step_cached  # noqa: E402
 
 LEVELS, NPIX = 16, 784
 
@@ -107,7 +107,7 @@ def sample(model, n=64, seed=0, device="cuda"):
     """Returns (images [n, 784], the label the model gives each, max |logit| gap to a full forward pass)."""
     g = torch.Generator(device=device).manual_seed(seed)
     x = (LEVELS + torch.arange(n, device=device) % 10)[:, None]          # separator: any label token
-    cache = [None] * len(model.blocks)
+    cache = new_cache(model)
     for t in range(NPIX):
         p = step_cached(model, x[:, -1], t, cache)[:, :LEVELS].float().softmax(-1)
         x = torch.cat([x, torch.multinomial(p, 1, generator=g)], 1)
@@ -129,6 +129,7 @@ def main():
     for k, v in res["reference"].items():
         print(f"  {k:48} {v:,.3f}")
     out_dir = ROOT / "runs" / "useful"
+    out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "mnist_real.png").write_bytes(png.encode(grid(test[:64, :NPIX], 8)))
     with gpu_lock("mnist_eval"):
         for run in args.runs:
@@ -152,6 +153,7 @@ def main():
                   f"bytes/image, label {r['label_bits']:.4f} bits; samples labelled {said[:16]}...  "
                   f"[{time.time() - t0:.0f} s]", flush=True)
     out = ROOT / args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         res["models"] = {**json.load(open(out)).get("models", {}), **res["models"]}
     json.dump(res, open(out, "w"), indent=1)

@@ -121,6 +121,7 @@ def main():
                   f"{len(raw) / nbytes:>7.2f}   step {ck['step']}, {scored / secs / 1e3:.0f} kB/s scoring on GPU",
                   flush=True)
     out = ROOT / args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():                                            # keep models scored in earlier calls
         old = json.load(open(out))
         if old.get("split") == args.split:

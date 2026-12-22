@@ -24,11 +24,27 @@ def test_submodules_import_on_cpu():
     import tbt.real  # noqa: F401
 
 
+def imported_top_modules(tree):
+    """The top-level package of every absolute import in `tree`, every name of `import a, b` included."""
+    tops = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            tops.append(node.module.split(".")[0])
+        elif isinstance(node, ast.Import):
+            tops += [a.name.split(".")[0] for a in node.names]
+    return tops
+
+
+def test_import_check_sees_every_name():
+    tree = ast.parse("import os, tiktoken\nfrom numpy.linalg import norm\nfrom . import x\ndef f():\n    import a.b, c")
+    assert imported_top_modules(tree) == ["os", "tiktoken", "numpy", "a", "c"]
+
+
 def test_framework_imports_only_its_dependencies():
     """tbt/ may import only the standard library, torch, numpy, triton and itself, and safetensors inside the
     functions that read and write .safetensors files (an optional package: `import tbt` must not need it)."""
     allowed = {"torch", "numpy", "triton", "tbt", "__future__", "safetensors"}
-    for path in (ROOT / "tbt").glob("*.py"):
+    for path in (ROOT / "tbt").rglob("*.py"):                # subpackages too, should there be any
         tree = ast.parse(path.read_text(encoding="utf-8"))
         outside_functions = [tree]                          # module level, including if/try blocks and class bodies
         while outside_functions:
@@ -40,14 +56,8 @@ def test_framework_imports_only_its_dependencies():
                     [a.name for a in child.names] if isinstance(child, ast.Import) else [])
                 assert all(n.split(".")[0] != "safetensors" for n in names),                     f"{path.name} imports safetensors outside a function"
                 outside_functions.append(child)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                top = node.module.split(".")[0]
-            elif isinstance(node, ast.Import):
-                top = node.names[0].name.split(".")[0]
-            else:
-                continue
-            import sys
+        import sys
+        for top in imported_top_modules(tree):
             assert top in allowed or top in sys.stdlib_module_names, f"{path.name} imports {top}"
 
 

@@ -58,7 +58,7 @@ Blocks of 128 values, one bf16 scale each.
   companded, finer near zero). Default stochastic rounding between neighbouring levels, unbiased in the linear
   domain. The block scale is the block maximum rounded *up* to the next representable bf16 value, so nothing clips.
 * **Second moment v:** `k ∈ 0..15`, `sqrt(v) = (k + 1)/16 · scale`, zero excluded so that 1/sqrt(v) stays bounded
-  (the zero-free linear map of Li et al., 2023). Round to nearest; the block scale is rounded to nearest.
+  (the zero-free linear map of [8] in the [references](references.md)). Round to nearest; the block scale is rounded to nearest.
 * **Update:** standard AdamW with bias correction, betas (0.9, 0.95), eps 1e-8, in fp32 on dequantised values;
   `lat_beta1 = 0` stores no first moment (1.52 bytes per weight).
 
@@ -80,7 +80,7 @@ are about 9% of the bytes kept ([training.md](training.md)).
 | Format | Written by | Content | Resumable |
 |---|---|---|---|
 | `train.py` checkpoint (`last.pt`, `best.pt`) | `train.py` | `cfg`, full fp32 `model` state dict, `step`, `val_loss`, `meta` | no (no optimizer, RNG or data-order state) |
-| `tbt-real-v1` | `RealTrainer.save` / `train_real.py` | `format`, `cfg`, `hyper` (recipe), `tern` (per matrix: codes, s, am, g_ref, m_q, m_scale, v_q, v_scale, step counter, Philox seed), `emb`, `small` (gains), `opt` (AdamW for gains), generator state, clip schedule; `train_real.py` adds `step`, `val_loss`, `best`, `meta`, `data_rng` | yes; generator state is not portable between CPU and CUDA (re-seeded deterministically on a device change) |
+| `tbt-real-v1` | `RealTrainer.save` / `train_real.py` | `format`, `cfg` (with `loop_start`, `loop_end`, `loop_iters` since 0.1.2), `hyper` (recipe, with `accum` and `accum_bits` since 0.1.2), `tern` (per matrix: codes, s, am, g_ref, regrids, pending_rebuild, lat_bits, m_q, m_scale, v_q, v_scale, step counter `t`, Philox seed), `emb`, `small` (gains), `opt` (AdamW for gains), `gen` (rounding generator state), `accum_gen` (the PyTorch path's generator for the gradient sums, 0.1.2), `gen_device`, `clip` (clip schedule), `cb_order`, `steps_done`, `tokens_seen` (target positions trained on, 0.1.2), `micro_batches_seen` (forward/backward passes over a batch, 0.1.2; an older checkpoint gets its updates times `accum`); `hyper` also keeps `one_pass_clip` (0.1.2); `train_real.py` adds `step`, `val_loss`, `best`, `meta`, `data_rng` | yes; generator state is not portable between CPU and CUDA (re-seeded deterministically on a device change). Loads with `weights_only=True`; a layout that differs from the trainer's (shapes, scale dtype, `lat_bits`) raises `ValueError` |
 | `tbt-packed2-v1` | `RealTrainer.export`, `train_real.py --export`, `scripts/export.py` | `cfg`, `model`: per layer `packed` (uint8, 2-bit codes `value + 1`, four per byte, LSB first, padded with code 1) and `w_scale` (fp32); norm gains fp32; `embed.weight` fp16; `meta` | inference only |
 | `.safetensors` | `tbt.save_packed_safetensors`, `scripts/to_safetensors.py` | the `tbt-packed2-v1` tensors; optional `tokenizer.new2old` (int32); header metadata `tbt`: one JSON object with `format`, `cfg` and `meta`, keys sorted, so converting the same export gives the same bytes. Read with `tbt.load_packed`, which runs no pickled code | inference only |
 

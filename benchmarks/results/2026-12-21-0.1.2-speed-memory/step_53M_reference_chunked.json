@@ -1,0 +1,103 @@
+{
+ "shape": "full",
+ "opt": "fp32",
+ "batch": 32,
+ "seq": 512,
+ "gpu_before": {
+  "read": true,
+  "util_pct": 0.0,
+  "used_mib": 1070.0,
+  "time": "2026-12-21 16:20:45"
+ },
+ "idle_mib": 2048.0,
+ "quiet_before": true,
+ "runs": [
+  {
+   "shape": "full",
+   "opt": "fp32",
+   "mode": "default_chunked",
+   "batch": 32,
+   "seq": 512,
+   "tokens": 16384,
+   "device": "cuda",
+   "torch": "2.11.0+cu128",
+   "data": "data_ts\\train.bin",
+   "loss_after_2_steps": 10.148791313171387,
+   "first_steps_s": [
+    19.95,
+    0.18
+   ],
+   "cold_peak_alloc_gib": 4.091480255126953,
+   "cold_peak_reserved_gib": 4.330078125,
+   "rest_alloc_before_gc_gib": 0.6215276718139648,
+   "rest_alloc_gib": 0.6215276718139648,
+   "step_s": {
+    "median": 0.17732310004066676,
+    "min": 0.1770150000229478,
+    "p10": 0.17716620001010597,
+    "p90": 0.1786979999160394,
+    "n": 15
+   },
+   "tok_per_s": 92396.30931470598,
+   "tok_per_s_p10_p90": [
+    91685.41342207501,
+    92478.13634353178
+   ],
+   "phase_s": {
+    "data": 0.0004419999895617366,
+    "forward": 0.09600680007133633,
+    "backward": 0.07560129999183118,
+    "clip": 0.0018331999890506268,
+    "optimizer": 0.004090300062671304
+   },
+   "phase_sum_s": 0.17795969999860972,
+   "peak_alloc_gib": 3.8360910415649414,
+   "peak_reserved_gib": 4.330078125,
+   "fwd_bwd_full_s": [
+    0.09622519998811185,
+    0.0756728999549523
+   ],
+   "fwd_bwd_body_s": [
+    0.032453799969516695,
+    0.07402790000196546
+   ],
+   "head_and_loss_s": [
+    0.06377140001859516,
+    0.0016449999529868364
+   ],
+   "compile": {
+    "frames_ok": 3,
+    "frames_total": 3,
+    "unique_graphs": 3,
+    "graph_breaks": {},
+    "generated_kernels": 487
+   },
+   "ok": true,
+   "device_used_gib_end": 5.462646484375,
+   "reserved_gib_end": 4.330078125,
+   "wall_s": 51.7,
+   "gpu_after": {
+    "read": true,
+    "util_pct": 0.0,
+    "used_mib": 1070.0,
+    "time": "2026-12-21 16:21:42"
+   }
+  }
+ ],
+ "summary": {
+  "default_chunked": {
+   "tok_per_s_median": 92396.30931470598,
+   "tok_per_s_range": [
+    92396.30931470598,
+    92396.30931470598
+   ],
+   "peak_alloc_gib": 3.8360910415649414,
+   "peak_reserved_gib": 4.330078125,
+   "runs": 1,
+   "cold_peak_alloc_gib": 4.091480255126953,
+   "cold_peak_reserved_gib": 4.330078125,
+   "device_used_gib_end": 5.462646484375
+  }
+ },
+ "chunk": 1024
+}

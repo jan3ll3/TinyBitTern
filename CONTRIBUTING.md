@@ -14,7 +14,8 @@ A good bug report lets someone else reproduce the problem. Please include:
 * **Your environment:** operating system, Python, PyTorch and Triton versions, GPU model and driver (or "CPU only").
   `python -c "import sys, torch; print(sys.version, torch.__version__, torch.version.cuda)"` covers most of it.
 * **Whether the tests pass** on your machine: `pytest`, and where relevant `pytest -m slow` or
-  `TBT_GPU_TESTS=1 pytest -m gpu`.
+  `TBT_GPU_TESTS=1 pytest -m gpu` (GPU tests, the fused kernels included; for gradient accumulation and looped
+  blocks on the GPU also `TBT_GPU_TESTS=1 TBT_TEST_DEVICE=cuda pytest -m gpu tests/test_accum_loop.py`).
 
 Please do not attach datasets, checkpoints or other large files; describe how to create them instead.
 

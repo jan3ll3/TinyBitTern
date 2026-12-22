@@ -152,7 +152,8 @@ def main():
             meta[f"{split}_tokens"], meta[f"{split}_examples"] = int(len(ids)), n
             meta[f"{split}_dropped_as_test"] = dropped
             if split == "train":
-                meta["train_unique_questions"] = len({line.split(">")[0].split("=")[0] for line in text.split(SEP)})
+                meta["train_unique_questions"] = len({line.split(">")[0].split("=")[0]
+                                                     for line in text.split(SEP)[:-1]})   # text ends with SEP
         json.dump(meta, open(out / "meta.json", "w"), indent=2)
         print(f"{task}: train {meta['train_tokens']:,} tokens / {meta['train_examples']:,} examples "
               f"({meta['train_dropped_as_test']} dropped as test), val {meta['val_tokens']:,}, "

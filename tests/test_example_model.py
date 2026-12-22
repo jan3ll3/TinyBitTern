@@ -1,7 +1,7 @@
 """The .safetensors format for packed models, and the published example model when it is present (CPU).
 
-The round trip runs on every test run. The example-model check needs the release asset: set TBT_EXAMPLE_MODEL to
-its path (see docs/example_model.md).
+The round trip runs whenever safetensors is installed (CI installs it; skipped otherwise). The example-model check
+needs the release asset: set TBT_EXAMPLE_MODEL to its path (see docs/example_model.md).
 """
 from __future__ import annotations
 

@@ -35,9 +35,9 @@ question are removed. Task formats are documented at the top of `examples/algo_d
 
 | | TinyStories (`data`, `data_ts`) | `data_ts8k` |
 |---|---|---|
-| Source | TinyStoriesV2-GPT4 from the Hugging Face dataset `roneneldan/TinyStories` (https://huggingface.co/datasets/roneneldan/TinyStories) | derived from `data_ts`, no download |
+| Source | TinyStoriesV2-GPT4 from the TinyStories dataset on the Hugging Face Hub (its repository id is in `scripts/prepare_data.py`, which downloads it; paper: arXiv:2305.07759) | derived from `data_ts`, no download |
 | Licence | CDLA-Sharing-1.0, as listed on the dataset card | as TinyStories |
-| Prepare | `pip install -e .[data] huggingface_hub`, then `python scripts/prepare_data.py` (validation file only, ~20 MB download, writes `data/`) or `python scripts/prepare_data.py --full --out data_ts --val_frac 0.01` (training file, ~2.2 GB download) | `python scripts/shrink_vocab.py --src data_ts --dst data_ts8k --vocab 8192` |
+| Prepare | `pip install -e .[data]`, then `python scripts/prepare_data.py` (validation file only, ~20 MB download, writes `data/`) or `python scripts/prepare_data.py --full --out data_ts --val_frac 0.01` (training file, ~2.2 GB download) | `python scripts/shrink_vocab.py --src data_ts --dst data_ts8k --vocab 8192` |
 | Tokeniser | GPT-2 BPE via tiktoken (vocabulary 50,257) | the 8,191 most frequent GPT-2 ids, others mapped to `<unk>` (99.87% coverage) |
 | Size on disk | `data_ts`: 1.1 GB (536M training tokens, 5.4M validation) | 1.1 GB |
 | Used by | 53M runs and every speed/memory benchmark (`--shape full`, `d1024`, `--dims`) | 6.8M proxy runs, `benchmarks --shape proxy` |
@@ -49,7 +49,7 @@ question are removed. Task formats are documented at the top of `examples/algo_d
 
 | Dataset | Source | Licence | Prepare | Layout | Size |
 |---|---|---|---|---|---|
-| enwik8 | the first 10^8 bytes of an English Wikipedia XML dump, distributed with the Hutter Prize (http://mattmahoney.net/dc/textdata.html) | check the source | download `enwik8.zip`, then `python -I examples/enwik8_prep.py <path>/enwik8.zip data_enwik8` | bytes as tokens: train first 90 MB, val next 5 MB, test last 5 MB | 191 MB |
+| enwik8 | the first 10^8 bytes of an English Wikipedia XML dump, distributed as `enwik8.zip` by the Large Text Compression Benchmark | check the source | download `enwik8.zip`, then `python -I examples/enwik8_prep.py <path>/enwik8.zip data_enwik8` | bytes as tokens: train first 90 MB, val next 5 MB, test last 5 MB | 191 MB |
 | MNIST | the four `*-ubyte.gz` files of the MNIST database | check the source | `python -I examples/mnist_prep.py <download folder> data_mnist` (checks the four file sizes) | 784 pixel tokens (16 grey levels, row-major) + one label token per image; vocabulary 26; train 55,000, val 5,000, test 10,000 images | 105 MB |
 
 Both preparation scripts treat the archives as untrusted input: they parse them in memory and check sizes.

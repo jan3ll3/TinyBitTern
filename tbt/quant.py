@@ -19,6 +19,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from . import tern_kernels as _TK
+
 EPS = 1e-5
 
 
@@ -44,6 +46,49 @@ def act_quant(x: torch.Tensor, bits: int):
 def ste(quantized: torch.Tensor, original: torch.Tensor) -> torch.Tensor:
     """Forward: quantized value. Backward: identity gradient to `original`."""
     return original + (quantized - original).detach()
+
+
+# Device types that support autocast, found once at import: torch.amp.is_autocast_available cannot be traced
+# by dynamo (it would split every compiled eval graph twice per layer), while a frozenset lookup on the
+# device-type string and torch.is_autocast_enabled both trace cleanly. The membership test keeps meta and
+# other autocast-less devices safe (torch.is_autocast_enabled raises for them).
+_AUTOCAST_DEVICES = frozenset(d for d in ("cpu", "cuda", "xpu", "mps", "hpu", "xla", "ipu", "mtia")
+                              if torch.amp.is_autocast_available(d))
+
+
+def _int_linear(xq: torch.Tensor, wq: torch.Tensor) -> torch.Tensor:
+    """F.linear of integer-valued fp32 operands with autocast off. Under bf16 autocast the sums (integers well
+    past 256) would be rounded to 8 significant bits before the fp32 scales; in fp32 they are exact (TF32 is
+    exact too: the codes fit its 10-bit mantissa and it accumulates in fp32). At A16 the activations are not
+    integers and this is plain fp32, the same in both layers. Eval and inference only."""
+    dev = xq.device.type
+    if dev in _AUTOCAST_DEVICES and torch.is_autocast_enabled(dev):
+        with torch.autocast(dev, enabled=False):
+            return F.linear(xq, wq)
+    return F.linear(xq, wq)
+
+
+_INT_MM = {"cpu": True, "cuda": True}   # device types where torch._int_mm runs; one failure turns it off there
+
+
+def _codes_matmul(xq, tern, act_bits):
+    """xq @ tern.T as exact fp32, for integer-valued activation codes xq (any float dtype) and int8 ternary codes.
+    At act_bits <= 8 the codes fit int8, and torch._int_mm multiplies the two int8 tensors with int32 sums: one
+    byte per operand element read, no float copy of the matrix, exact sums (rounded once, to fp32, only past 2**24),
+    and on a CPU about 5x the speed of the fp32 matmul. Elsewhere (16-bit activations, which are not integers; on CUDA, 16 rows or fewer or
+    a width not divisible by 8, which _int_mm refuses; a build or GPU without it) quant._int_linear multiplies
+    in fp32 with autocast off: the same numbers while every sum stays below 2**24, and the export's own path."""
+    x2 = xq.reshape(-1, xq.shape[-1])
+    dev = x2.device.type
+    if (act_bits <= 8 and tern.dtype == torch.int8 and _INT_MM.get(dev)
+            and (dev != "cuda" or (x2.shape[0] > 16 and x2.shape[1] % 8 == 0 and tern.shape[0] % 8 == 0))):
+        try:
+            return torch._int_mm(x2.to(torch.int8), tern.t()).float().view(*xq.shape[:-1], tern.shape[0])
+        except torch.OutOfMemoryError:
+            raise
+        except (RuntimeError, NotImplementedError):
+            _INT_MM[dev] = False                                # the fp32 path below gives the same numbers
+    return _int_linear(xq.float(), tern.to(torch.float32))
 
 
 # ----------------------------------------------------------------------------
@@ -146,13 +191,13 @@ class BitLinear(nn.Module):
         xf = x.float()
         if not torch.is_grad_enabled():
             # Eval: same op order as PackedBitLinear (integer matmul, then scales),
-            # so the packed model reproduces this one exactly.
+            # so the packed model reproduces this one exactly, with or without autocast.
             if self.act_bits < 16:
                 xq, xs = act_quant(xf, self.act_bits)
             else:
                 xq, xs = xf, torch.ones_like(xf[..., :1])
             wq, ws = ternary_quant(self.weight.float())
-            y = F.linear(xq, wq) * (xs * ws)
+            y = _int_linear(xq, wq) * (xs * ws)
             if self.bias is not None:
                 y = y + self.bias.float()
             return y.to(dtype)
@@ -213,8 +258,15 @@ class PackedBitLinear(nn.Module):
             xq, xs = act_quant(x, self.act_bits)
         else:
             xq, xs = x, torch.ones_like(x[..., :1])
-        w = unpack_ternary(self.packed, self.in_features, dtype=torch.float32)
-        y = F.linear(xq, w) * (xs * self.w_scale)
+        # int8 codes (1 byte per weight, not a 4-byte float copy), multiplied by _codes_matmul: int8 x int8 ->
+        # int32 where it runs, else exactly in fp32; the arithmetic of RealTrainer._eval_layer
+        if self.act_bits <= 8 and xq.is_cuda and _TK.available(xq.device):
+            # the 2-bit codes read as they are stored, decoded in the integer kernel's registers (tbt/tern_kernels.py):
+            # the same exact integer sum and the same fp32 scaling, 2 bits of weight traffic per weight
+            y = _TK.tern_matmul(xq.to(torch.int8), self.packed, xs, self.w_scale, out_dtype=torch.float32, packed2=True)
+        else:
+            w = unpack_ternary(self.packed, self.in_features, dtype=torch.int8)
+            y = _codes_matmul(xq, w, self.act_bits) * (xs * self.w_scale)
         if self.bias is not None:
             y = y + self.bias
         return y.to(dtype)

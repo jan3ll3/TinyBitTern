@@ -1,11 +1,13 @@
 # Benchmarks
 
-Three reusable measurement scripts. Results discussed in [docs/results.md](../docs/results.md); curated raw
-results in [results/](results/). New outputs go to `benchmarks/out/` (ignored by Git).
+Four reusable measurement scripts. Results discussed in [docs/results.md](../docs/results.md); curated raw
+results in [results/](results/). New outputs go to `benchmarks/out/` (ignored by Git); copy a set into
+`results/` by hand when it is curated.
 
-All three run on CUDA by default and refuse to time while the GPU is busy (exit code 3) unless `--force` is given;
-they hold a lock directory `.gpu.lock` in the repository root while measuring. Each configuration runs in a fresh
-process. Run from the repository root after `pip install -e .`.
+All four run on CUDA by default and refuse to time while the GPU is busy (exit code 3) unless `--force` is given;
+they hold a lock directory `.gpu.lock` in the repository root while measuring. `stepprof.py`, `memprof.py` and
+`accum_loop_bench.py` run each configuration in a fresh process; `gemm_bench.py` runs all its shapes and formats
+in one process. Run from the repository root after `pip install -e .`.
 
 ## `stepprof.py`: training throughput
 
@@ -54,6 +56,43 @@ INT8 (`torch._int_mm`), FP8 (`torch._scaled_mm`) and NVFP4, with exactness check
 
 ```bash
 python benchmarks/gemm_bench.py --sets proxy,full,d1024 --tokens 4096,16384
+```
+
+## `accum_loop_bench.py`: looped blocks and gradient accumulation (0.1.2)
+
+Runs `train_real.py` once per configuration and collects its log into one JSON per group in
+`benchmarks/out/0.1.2/` (`--out` for another folder); checkpoints and per-run logs go to `runs/bench-0.1.2/`.
+Groups: `quality-loop` (plain and looped 8-block models against a plain 12-block one, then the looped models'
+validation loss with the core run 1 to 6 times), `quality-accum` (4 micro-batches with 32-, 16-, 8- and 4-bit
+gradient sums, and the plain model with the same exact clip as baseline) and `memory` (490M and 1.09B, tokens per
+second and peak allocated memory with and without accumulation). The peaks come from `train_real.py`'s per-phase
+records: `peak_alloc_gib` is the training steps' steady state after the first log window, `peak_alloc_cold_gib`
+the cold start (compilation, first-call verification) and `peak_alloc_eval_gib` the evaluations, kept apart since
+an evaluation holds int8 codes of every layer at once. Each run replaces its run directory (`--overwrite`).
+`TBT_ACCUM_KERNELS=0` measures the PyTorch path of the sums (`-unfused` in the names).
+
+```bash
+python benchmarks/accum_loop_bench.py --data data_ts --group memory
+```
+
+## `review_bench.py`: ablations, batch scaling, looped models, sum noise (0.1.2 review)
+
+Same run discipline as `accum_loop_bench.py` (one fresh `train_real.py` process per configuration, the GPU lock,
+one JSON per group, written after every run), into `benchmarks/out/0.1.2-review/`; runs go to `runs/review-0.1.2/`.
+Groups: `ablation` (490M, one switch at a time: bf16 forward, integer forward without and with the rebuild, the
+exact clip in one pass, in two passes and lagged, 2 x 4 accumulation at 32, 8 and 4 bits, fused and PyTorch sums,
+a looped core), `batch` (batches 8 to 48 against batch 8 with 2 to 6 micro-batches), `loops` (d1280 / FFN 3840:
+20 plain layers; 12 layers with blocks 2-9 twice; 20 layers with blocks 5-14 three and five times; the
+three-times model with 8- and 4-bit sums; the same tokens for each, then `loop-infer` on the three-times model),
+`loop-infer` (validation loss and the residual stream's norm and change after each core pass, with the core run 1,
+2, 3, 4, 6 and 8 times) and `sum-noise` (`GradAccumulator` alone: K = 1 to 8 adds at 16, 8 and 4 bits against the
+fp64 sum). Per run: the `effective` execution config from `args.json`, median and 10th / 90th percentile step
+times and tokens per second over training steps only (the first log window, which holds compilation, is left
+out), steady-state peak allocated and peak reserved memory, validation losses with the training time at each, and
+the training time to the group's worst final validation loss. `--only` runs a subset by name.
+
+```bash
+python benchmarks/review_bench.py --data data_ts --group ablation
 ```
 
 ## Methodology

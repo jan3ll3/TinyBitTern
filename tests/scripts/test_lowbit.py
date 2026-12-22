@@ -4,11 +4,14 @@
   python test_lowbit.py --device cuda   # only when the GPU is free
 """
 import argparse
+import os
+import sys
 
 import torch
 
-from tbt.lowbit_opt import LowBitAdamW, fake_quant_m, fake_quant_v
-from tbt.quant import ternary_quant
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # tbt and train.py
+from tbt.lowbit_opt import LowBitAdamW, fake_quant_m, fake_quant_v  # noqa: E402
+from tbt.quant import ternary_quant  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--device", default="cpu")

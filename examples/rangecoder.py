@@ -9,6 +9,8 @@ is whether the two sides compute the same counts.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 BITS = 32
@@ -30,10 +32,15 @@ def counts_from_probs(p: np.ndarray) -> np.ndarray:
 
 
 def counts_from_logits(logits) -> np.ndarray:
-    """One row of logits (a CPU torch tensor) -> counts. The softmax is taken in float64 on the CPU, so the
-    counts are a fixed function of the logits; any disagreement between two machines comes from the logits."""
+    """One row of logits (a CPU torch tensor) -> counts. The softmax is taken in float64 one value at a time
+    (math.exp, an exactly rounded sum, then plain divisions), not by vectorized kernels whose choice and summation
+    order depend on the CPU. So with the same C math library (exp) the counts are a fixed function of the logits,
+    and a disagreement between two machines comes from the logits. Across operating systems exp itself may
+    differ in its last bit; that changes a count only if p * (TOTAL - n) lies within about an ulp of an integer."""
     import torch
-    return counts_from_probs(torch.softmax(logits.detach().to("cpu", torch.float64), -1).numpy())
+    x = logits.detach().to("cpu", torch.float64).numpy()
+    e = list(map(math.exp, (x - x.max()).tolist()))      # about 20 us more per table than torch.softmax
+    return counts_from_probs(np.array(e) / math.fsum(e))
 
 
 def ideal_bits(counts: np.ndarray, symbol: int) -> float:

@@ -39,7 +39,9 @@ Transient memory
   differs from the simulation in three ways, none of which changes the rules: random numbers are drawn
   in a different order; a rebuild happens one step after the drift is seen; and the new grid step is
   solved from the codes as they are before that step's update (exactly, from a histogram) instead of
-  from the float latent after it. v stays bit-equal either way.
+  from the float latent after it. v stays bit-equal either way. A deferred step that rebuilds the grid
+  (fast=True, or after a chunked step) works `rebuild_chunk` weights (default 2^20, about 15 MB of
+  temporaries) at a time when chunk=None, so it never needs more transient memory than that.
 
 Fast step (fast=True)
   The reference step makes a few dozen elementwise passes with temporaries and reads one number back from
@@ -48,14 +50,19 @@ Fast step (fast=True)
   and the gradient and writes the packed state back: no weight-sized temporary, no blocking read.
     * Rules: unchanged, except that the ternary state rebuilds its grid one step after the drift is seen
       (the sum that decides it is copied to the host without blocking and read at the start of the next
-      step), exactly as the chunked step does. A step that rebuilds runs as the plain chunked step.
+      step), exactly as the chunked step does. A step that rebuilds runs as the plain chunked step, at
+      most `rebuild_chunk` weights at a time (see Transient memory).
     * Arithmetic: the plain PyTorch path's on CUDA, operation for operation. With fast_rng="torch" the
       kernel is given torch.rand numbers drawn in the plain path's order, and every stored tensor then
-      equals the plain deferred path (fast=True, fused=False) bit for bit; `am` is computed as
-      s * sum|j + 0.5| / numel and agrees to fp32 rounding (test_packed_opt.py section 9).
+      equals the plain deferred path (fast=True, fused=False) bit for bit; `am` is computed as s * sum|j + 0.5| / numel and
+      agrees to fp32 rounding (test_packed_opt.py section 9).
     * Random numbers: by default (fast_rng="philox") generated inside the kernel, Philox-4x32-10 keyed by a
       per-tensor seed with counter (byte index, step number). Deterministic, kept in state_dict, and
       independent of the torch generators, so a fast run is to the reference what another seed is.
+    * Gradient: read as it is stored, fp32 or bf16 (the weight-gradient matmul's dtype under autocast; 2 bytes per
+      weight instead of a widened copy's 4 written and 4 read), with the trainer's clip factor (`coef`), a prescale
+      and the gradient's norm (`norm=True`, from per-program sums of squares) taken in the same pass. The update is
+      bit-identical to widening and scaling first (test_packed_opt.py section 9f).
     * The kernel covers bf16 and fp32 block scales. With fp16 scales, or without CUDA or Triton,
       fast=True falls back to plain PyTorch (the ternary state then uses the plain deferred step, so its
       rules do not depend on where it runs).
@@ -205,6 +212,53 @@ if triton is not None:
         return out
 
     @triton.jit
+    def _k_gload(g, gsc, e, k, G16: tl.constexpr, GQ: tl.constexpr):
+        """The gradient at element indices e: fp32 as stored, or (G16) bf16 bits widened to fp32, which is exact, so
+        a bf16 gradient steps the state as its fp32 copy would, without that copy ever being written.
+        GQ = 8 or 4 (G7): g is a GradAccumulator's 8-bit codes (int8, sign and level) or 4-bit codes (two per byte,
+        low nibble first, bit 3 the sign) and gsc its bf16 block scales (int16 view, one per 128 weights), decoded
+        as accum_kernels._deq8 / _deq4 decode them (the same three roundings), so the step sees the very values
+        GradAccumulator.take() would have written to an fp32 tensor."""
+        if GQ == 8:
+            c = tl.load(g + e, mask=k, other=0).to(tl.int32)
+            sraw = tl.load(gsc + e // 128, mask=k, other=0).to(tl.int32) & 0xFFFF
+            m = tl.abs(c).to(tl.float32) * (1.0 / 127.0)
+            out = tl.where(c < 0, -m * m, m * m) * (sraw << 16).to(tl.float32, bitcast=True)
+        elif GQ == 4:
+            byt = tl.load(g + e // 2, mask=k, other=0).to(tl.int32)
+            c = (byt >> ((e & 1) * 4)) & 15
+            sraw = tl.load(gsc + e // 128, mask=k, other=0).to(tl.int32) & 0xFFFF
+            m = (c & 7).to(tl.float32) * (1.0 / 7.0)
+            out = tl.where(c >= 8, -m * m, m * m) * (sraw << 16).to(tl.float32, bitcast=True)
+        elif G16:                                          # bf16 passed as int16
+            raw = tl.load(g + e, mask=k, other=0).to(tl.int32) & 0xFFFF
+            out = (raw << 16).to(tl.float32, bitcast=True)
+        else:
+            out = tl.load(g + e, mask=k, other=0.0)
+        return out
+
+    @triton.jit
+    def _k_grad(g, gsc, e0, e1, k0, k1, pre, coef, G16: tl.constexpr, GQ: tl.constexpr, PRE: tl.constexpr,
+                COEF: tl.constexpr, SUMSQ: tl.constexpr):
+        """The two gradient streams of a program, and the sum of their squares before the clip factor (0.0 unless
+        SUMSQ). PRE, COEF: multiplied by the device scalar *pre (before the squares are taken), then by *coef (after),
+        one rounded product per element and factor, as g.mul_(pre) and g.mul_(coef) would. GQ: see _k_gload."""
+        g0 = _k_gload(g, gsc, e0, k0, G16, GQ)
+        g1 = _k_gload(g, gsc, e1, k1, G16, GQ)
+        if PRE:
+            p = tl.load(pre)
+            g0 = g0 * p
+            g1 = g1 * p
+        sq = 0.0
+        if SUMSQ:
+            sq = tl.sum(g0 * g0 + g1 * g1)                 # masked slots load 0
+        if COEF:
+            c = tl.load(coef)
+            g0 = g0 * c
+            g1 = g1 * c
+        return g0, g1, sq
+
+    @triton.jit
     def _k_moments(g, mc, vc, msc, vsc, valid, beta1, ob1, beta2, ob2, ibc1, ibc2, neg_lr, eps,
                    HAS_M: tl.constexpr):
         """_PackedMoments._update for one element: dequantize, advance, form the update.
@@ -267,12 +321,14 @@ if triton is not None:
                 tl.random.uint_to_uniform_float(o2), tl.random.uint_to_uniform_float(o3))
 
     @triton.jit(do_not_specialize=_K_NOSPEC)
-    def _k_ternary(codes, g, mq, ms, vq, vs, s_ptr, rl, rm, part,
+    def _k_ternary(codes, g, gsc, mq, ms, vq, vs, s_ptr, rl, rm, part, pre, coef,
                    numel, nblocks, nlev, beta1, ob1, beta2, ob2, ibc1, ibc2, neg_lr, wdf, eps, seed, t,
                    HAS_M: tl.constexpr, M_SR: tl.constexpr, SCALE16: tl.constexpr, EXT_RAND: tl.constexpr,
+                   G16: tl.constexpr, GQ: tl.constexpr, PRE: tl.constexpr, COEF: tl.constexpr, SUMSQ: tl.constexpr,
                    R: tl.constexpr, HALF: tl.constexpr):
-        """PackedTernaryState step without a rebuild. part[pid] = (sum |latent before rounding|,
-        sum |j + 0.5| after rounding) over this program's weights."""
+        """PackedTernaryState step without a rebuild. part[pid * NP ...] = (sum |latent before rounding|,
+        sum |j + 0.5| after rounding[, sum g^2 before the clip factor]) over this program's weights; NP = 3 with
+        SUMSQ, else 2. G16, GQ, PRE, COEF: see _k_grad."""
         pid = tl.program_id(0)
         row = pid * R + tl.arange(0, R)
         col = tl.arange(0, HALF)
@@ -284,8 +340,7 @@ if triton is not None:
         k0 = e0 < numel
         k1 = e1 < numel
         s = tl.load(s_ptr)
-        g0 = tl.load(g + e0, mask=k0, other=0.0)
-        g1 = tl.load(g + e1, mask=k1, other=0.0)
+        g0, g1, sq = _k_grad(g, gsc, e0, e1, k0, k1, pre, coef, G16, GQ, PRE, COEF, SUMSQ)
         vb = tl.load(vq + bidx, mask=bmask, other=0).to(tl.int32)
         vsc = _k_scale_load(vs, row, rmask, SCALE16)[:, None]
         if HAS_M:
@@ -325,8 +380,13 @@ if triton is not None:
         tl.store(codes + e1, x1.to(codes.dtype.element_ty), mask=k1)
         pre = tl.sum(tl.where(k0, tl.abs(p0), 0.0)) + tl.sum(tl.where(k1, tl.abs(p1), 0.0))
         post = tl.sum(tl.where(k0, tl.abs(x0 + 0.5), 0.0)) + tl.sum(tl.where(k1, tl.abs(x1 + 0.5), 0.0))
-        tl.store(part + pid * 2, pre)
-        tl.store(part + pid * 2 + 1, post)
+        if SUMSQ:
+            tl.store(part + pid * 3, pre)
+            tl.store(part + pid * 3 + 1, post)
+            tl.store(part + pid * 3 + 2, sq)
+        else:
+            tl.store(part + pid * 2, pre)
+            tl.store(part + pid * 2 + 1, post)
         # first moment back to 4 bits
         if HAS_M:
             mmax = tl.maximum(tl.maximum(tl.max(tl.abs(m0), axis=1), tl.max(tl.abs(m1), axis=1)), 1e-30)
@@ -335,11 +395,12 @@ if triton is not None:
                      mask=bmask)
 
     @triton.jit(do_not_specialize=_K_NOSPEC)
-    def _k_fp16(w, g, mq, ms, vq, vs, rw, rm,
+    def _k_fp16(w, g, gsc, mq, ms, vq, vs, rw, rm, part, pre, coef,
                 numel, nblocks, beta1, ob1, beta2, ob2, ibc1, ibc2, neg_lr, wdf, eps, seed, t,
                 HAS_M: tl.constexpr, M_SR: tl.constexpr, SCALE16: tl.constexpr, EXT_RAND: tl.constexpr,
+                G16: tl.constexpr, GQ: tl.constexpr, PRE: tl.constexpr, COEF: tl.constexpr, SUMSQ: tl.constexpr,
                 R: tl.constexpr, HALF: tl.constexpr):
-        """PackedFP16State step."""
+        """PackedFP16State step. SUMSQ: part[pid] = sum g^2 before the clip factor. G16, GQ, PRE, COEF: see _k_grad."""
         pid = tl.program_id(0)
         row = pid * R + tl.arange(0, R)
         col = tl.arange(0, HALF)
@@ -350,8 +411,9 @@ if triton is not None:
         e1 = e0 + 1
         k0 = e0 < numel
         k1 = e1 < numel
-        g0 = tl.load(g + e0, mask=k0, other=0.0)
-        g1 = tl.load(g + e1, mask=k1, other=0.0)
+        g0, g1, sq = _k_grad(g, gsc, e0, e1, k0, k1, pre, coef, G16, GQ, PRE, COEF, SUMSQ)
+        if SUMSQ:
+            tl.store(part + pid, sq)
         vb = tl.load(vq + bidx, mask=bmask, other=0).to(tl.int32)
         vsc = _k_scale_load(vs, row, rmask, SCALE16)[:, None]
         if HAS_M:
@@ -409,6 +471,43 @@ if triton is not None:
         tl.store(out, (z - 1).to(out.dtype.element_ty))
 
 
+if triton is not None:
+
+    @triton.jit(do_not_specialize=("n", "d", "v"))
+    def _k_rows_f32(w, idx, out, n, d, v, BD: tl.constexpr, R: tl.constexpr):
+        """out[r, :] = w[idx[r], :] widened to fp32, R rows x BD columns per program. An index outside [0, v) gives a
+        row of NaN (F.embedding would raise), so the loss and the trainer's norm check see it."""
+        r = tl.program_id(0) * R + tl.arange(0, R)
+        c = tl.program_id(1) * BD + tl.arange(0, BD)
+        rm = r < n
+        j = tl.load(idx + r, mask=rm, other=0).to(tl.int64)
+        ok = (j >= 0) & (j < v)
+        m = rm[:, None] & (c[None, :] < d)
+        x = tl.load(w + j[:, None] * d + c[None, :], mask=m & ok[:, None], other=0.0).to(tl.float32)
+        x = tl.where(ok[:, None], x, float("nan"))
+        tl.store(out + r.to(tl.int64)[:, None] * d + c[None, :], x, mask=m)
+
+
+def rows_f32(w, idx):
+    """w[idx] as fp32 for a 2-d 16-bit weight w (the embedding lookup of the packed trainer). On CUDA one gather that
+    writes fp32 (K6 of the low-bit plan): F.embedding(...).float() writes and re-reads a 16-bit copy of the rows first;
+    measured at 4,096 x 1280 on the RTX 5060 Ti: 107 us -> 27 us. Same values (widening is exact). Elsewhere, or for
+    other layouts, F.embedding(idx, w).float()."""
+    if not (fused_available(w.device) and idx.is_cuda and w.dim() == 2 and w.is_contiguous()
+            and w.dtype in (torch.float16, torch.bfloat16) and w.device.index in (None, torch.cuda.current_device())):
+        return F.embedding(idx, w).float()
+    flat = idx.reshape(-1)
+    if not flat.is_contiguous():
+        flat = flat.contiguous()
+    n, d = flat.numel(), w.shape[1]
+    out = torch.empty(n, d, dtype=torch.float32, device=w.device)
+    if n:
+        bd = min(1024, triton.next_power_of_2(d))
+        _k_rows_f32[(triton.cdiv(n, 4), triton.cdiv(d, bd))](w, flat, out, n, d, w.shape[0], BD=bd, R=4, num_warps=4,
+                                                            enable_fp_fusion=False)
+    return out.view(*idx.shape, d)
+
+
 def fused_available(device) -> bool:
     """True if the fused step can run on this device (CUDA, and Triton importable)."""
     return triton is not None and torch.device(device).type == "cuda"
@@ -424,6 +523,72 @@ def _scratch(device, n):
     if buf is None or buf.numel() < n:
         buf = _SCRATCH[device] = torch.empty(max(n, 4096), dtype=torch.float32, device=device)
     return buf
+
+
+class DriftBank:
+    """Where the fused steps of several ternary states leave their per-step sums, so that one copy to the host and
+    one event per training step carry all of them (G9 of the low-bit plan), instead of one non-blocking copy and one
+    event per tensor (80 at 490M, about 15 us of host time each).
+
+    A state attached with `attach_drift_bank(bank, slot)` writes its sums into row `slot` of `bank.dev` and reads its
+    drift sum back from `bank.host` at its next step. `publish()` sends the rows to the host; call it once after the
+    updates of a step (RealTrainer does). A state that finds its row not yet sent publishes itself, so a missing call
+    costs time (that read then waits for the GPU's queue up to that point), never correctness."""
+
+    def __init__(self, n, device):
+        self.dev = torch.zeros(n, 3, dtype=torch.float32, device=device)
+        self.host = torch.zeros(n, 3, dtype=torch.float32, pin_memory=True)
+        self.event = torch.cuda.Event()
+        self.written = self.sent = 0                 # counts of row writes: in all, and up to the last publish
+
+    def publish(self):
+        """Copy every row to the host without blocking, and record the event the readers wait for."""
+        if self.sent == self.written:
+            return
+        self.host.copy_(self.dev, non_blocking=True)
+        self.event.record(torch.cuda.current_stream(self.dev.device))   # the stream the copy ran on
+        self.sent = self.written
+
+    def read(self, slot, mark):
+        """Row slot's drift sum as written by the write numbered `mark`."""
+        if self.sent < mark:
+            self.publish()
+        if not self.event.query():
+            self.event.synchronize()
+        return float(self.host[slot, 0])
+
+
+def _is_sum(grad):
+    """True for a gradient sum (tbt/accum.py's GradAccumulator: duck-typed, accum imports this module)."""
+    return hasattr(grad, "take") and hasattr(grad, "bits")
+
+
+def _same_device(a, b):
+    """a and b name the same device: torch.device("cuda") (no index, as a trainer built with device="cuda" holds it)
+    is the current CUDA device, the one a state's tensors report as cuda:N."""
+    a, b = torch.device(a), torch.device(b)
+    if a.type != b.type:
+        return False
+    if a.type != "cuda":
+        return a.index == b.index
+    cur = torch.cuda.current_device()
+    return (cur if a.index is None else a.index) == (cur if b.index is None else b.index)
+
+
+def _sum_view(grad, state):
+    """(data, block scales, G16, GQ) to read a gradient sum in place in the fused step (G7), or None (not a sum,
+    nothing added, another layout or device, or a sum whose codes the kernels did not write: its fp32 read-out is
+    then the PyTorch path's, which the in-kernel decode does not reproduce bit for bit, so take() is used).
+    32 bits: the fp32 buffer; 16: the bf16 buffer; 8 and 4: the codes and the bf16 block scales."""
+    if not _is_sum(grad) or grad.adds == 0 or grad.numel != state.numel or not _same_device(grad.device, state.device):
+        return None
+    if grad.bits == 32:
+        return grad.buf, state.v_q, False, 0
+    if grad.bits == 16:
+        return grad.buf.view(torch.int16), state.v_q, True, 0
+    if grad.block != 128 or not grad.kernels():
+        return None
+    return grad.q, grad.scale.view(torch.int16), False, grad.bits
 
 
 # ----------------------------------------------------------------------------------------------
@@ -545,6 +710,48 @@ class _PackedMoments:
         assert grad.numel() == self.numel, (tuple(grad.shape), self.shape)
         return grad.detach().float()                             # no copy if already fp32
 
+    def _prep_grad(self, grad, coef, norm, consume_grad, prescale=None):
+        """The fp32 gradient the plain PyTorch paths step from, with what the trainer used to do to it first: a
+        prescale (g.mul_(prescale)), the norm (if asked for: after prescale, before coef) and the clip factor,
+        g.mul_(coef). A gradient that is not fp32 (bf16 from the weight-gradient matmul) is widened here, a copy
+        this step owns. Returns (g, norm or None, whether g may be overwritten)."""
+        g = self._grad(grad)
+        own = consume_grad or grad.dtype != torch.float32
+        if prescale is not None:
+            g = g.mul_(prescale) if own else g * prescale
+            own = True
+        n = torch.linalg.vector_norm(g) if norm else None
+        if coef is not None:
+            g = g.mul_(coef) if own else g * coef
+            own = True
+        return g, n, own
+
+    def _scalar_ptr(self, c):
+        """A clip factor or prescale as the kernels read it: a 0-dim fp32 tensor on this state's device (v_q stands
+        in for an absent one; the kernel does not read it then)."""
+        if c is None:
+            return self.v_q
+        if not (torch.is_tensor(c) and c.dtype == torch.float32 and c.device == self.device):
+            c = torch.as_tensor(c, dtype=torch.float32, device=self.device)
+        return c.reshape(())
+
+    def _kernel_grad(self, grad, coef):
+        """(gradient as the fused kernel reads it, its block scales or a stand-in, G16, GQ, coef pointer). fp32 and
+        bf16 are read as stored (bf16 through an int16 view: Triton widens it to fp32 on the bits); anything else is
+        widened to fp32 first. A gradient sum (see _sum_view) is read in its own storage format."""
+        sv = _sum_view(grad, self)
+        if sv is not None:
+            data, gsc, g16, gq = sv
+            return data, gsc, g16, gq, self._scalar_ptr(coef)
+        assert grad.numel() == self.numel, (tuple(grad.shape), self.shape)
+        g = grad.detach()
+        if g.dtype not in (torch.float32, torch.bfloat16):
+            g = g.float()
+        if not g.is_contiguous():
+            g = g.contiguous()
+        g16 = g.dtype == torch.bfloat16
+        return (g.view(torch.int16) if g16 else g), self.v_q, g16, 0, self._scalar_ptr(coef)
+
     # -- fused step -----------------------------------------------------------------------------------
 
     def _use_kernel(self):
@@ -570,13 +777,22 @@ class _PackedMoments:
                 self._kernel_seed() if self.fast_rng == "philox" else 2 ** 62, t)
 
     def _kernel_consts(self):
+        """(m_q, m_scale, v_q, v_scale as the kernel reads them, the launch's constexprs). Cached per step: about
+        15 us of host time per call before, 80 calls per step at 490M (G9). Rebuilt when a stored tensor was
+        replaced (load_state_dict adopts new ones) or a setting changed."""
+        key = (self.m_q, self.m_scale, self.v_q, self.v_scale, self.fast_rng, self.tile_rows, self.num_warps)
+        c = getattr(self, "_kc", None)
+        if c is not None and len(c[0]) == len(key) and all(a is b for a, b in zip(c[0], key)):
+            return c[1]
         has_m = self.m_q is not None
         s16 = self.scale_dtype != torch.float32
         vs = self.v_scale.view(torch.int16) if s16 else self.v_scale
         mq, ms = (self.m_q, self.m_scale.view(torch.int16) if s16 else self.m_scale) if has_m else (self.v_q, vs)
-        return mq, ms, self.v_q, vs, dict(
+        out = mq, ms, self.v_q, vs, dict(
             HAS_M=has_m, M_SR=self.m_round == "sr", SCALE16=s16, EXT_RAND=self.fast_rng == "torch",
             R=self.tile_rows, HALF=self.block // 2, num_warps=self.num_warps, enable_fp_fusion=False)
+        self._kc = (key, out)
+        return out
 
     @torch.no_grad()
     def moments(self):
@@ -598,11 +814,36 @@ class _PackedMoments:
     _KEYS: tuple = ()
 
     def state_dict(self):
+        """The live state, not a copy (no second copy of the state is ever made). Later steps write the
+        weight (codes / w) and the moments (m_q, m_scale, v_q, v_scale) in place, while the scalars (s, g_ref,
+        am, t, ...) are replaced, so a dict kept in memory is not a snapshot: it would pair new weights and
+        moments with an old grid step and step count. To keep one, copy it (copy.deepcopy, or every tensor
+        to the CPU); `torch.save` of it is fine."""
         return {k: getattr(self, k) for k in self._KEYS + ("m_q", "m_scale", "v_q", "v_scale", "t", "seed")}
 
-    def load_state_dict(self, sd):
+    def check_state_dict(self, sd):
+        """ValueError unless `sd` fits the layout this state was built with: every tensor of the shape and
+        dtype it holds (shape, block size, scale dtype, codes dtype, beta1 = 0 or not). Changes nothing."""
+        def desc(x):
+            return f"{x.dtype} {tuple(x.shape)}" if torch.is_tensor(x) else repr(x)
+
         for k, v in sd.items():
-            setattr(self, k, v.to(self.device) if torch.is_tensor(v) else v)
+            cur = getattr(self, k, None)
+            if not (torch.is_tensor(cur) or torch.is_tensor(v)):
+                continue
+            if not (torch.is_tensor(cur) and torch.is_tensor(v) and v.shape == cur.shape and v.dtype == cur.dtype):
+                raise ValueError(f"state_dict entry {k!r} is {desc(v)}, this state holds {desc(cur)}: "
+                                 "the checkpoint was written with another shape, block, scale dtype or betas")
+
+    def load_state_dict(self, sd):
+        """Take over a state_dict. Its tensors are adopted as they are (moved to this state's device if they
+        are elsewhere), not copied, so a dict goes into one state only and must not be used afterwards.
+        It is checked first (check_state_dict); a ValueError leaves this state as it was. That covers this
+        state only: a caller loading several (PackedAdamW.load_state_dict does) checks them all first."""
+        self.check_state_dict(sd)
+        dev = self.device
+        for k, v in sd.items():
+            setattr(self, k, v.to(dev) if torch.is_tensor(v) else v)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -612,7 +853,8 @@ class _PackedMoments:
 class PackedTernaryState(_PackedMoments):
     """One ternary matrix: latent codes, grid step, packed 4-bit moments. Build with `from_latent`."""
 
-    _KEYS = ("codes", "s", "g_ref", "am", "regrids", "pending_rebuild")
+    _KEYS = ("codes", "s", "g_ref", "am", "regrids", "pending_rebuild", "lat_bits")
+    rebuild_chunk = 1 << 20      # weights at a time in a deferred rebuild step when chunk=None (about 15 MB transient)
 
     def __init__(self):
         raise TypeError("use PackedTernaryState.from_latent(w)")
@@ -629,14 +871,15 @@ class PackedTernaryState(_PackedMoments):
                True  = the same rules with the rebuild decided one step later, as in the chunked step, so
                that nothing has to be read from the device before the step can go on. On CUDA with Triton
                the whole step is then one fused kernel with no weight-sized temporary (grid rebuilds, which
-               are rare, still run as plain PyTorch); elsewhere it is the plain chunked step. `fast` may
-               be switched between steps."""
+               are rare, still run as plain PyTorch, `rebuild_chunk` weights at a time); elsewhere it is
+               the plain chunked step. `fast` may be switched between steps."""
         assert 2 <= lat_bits <= 16
         self = object.__new__(cls)
         self._init_moments(w.shape, w.device, betas, eps, block, m_round, scale_dtype, generator, chunk,
                            fast, fast_rng, fused)
-        self._drift = None                           # fused step: (pinned host buffer, event) of an unread drift sum
-        self._host = self._event = None
+        self._drift = None                           # fused step: (pinned host buffer, event) of an unread drift sum,
+        self._host = self._event = None              # or (DriftBank, write number) with a bank (attach_drift_bank)
+        self._bank = None
         self._cache = (None, None, None, None)       # fused step: (s, s / numel, g_ref, float(g_ref))
         self.lat_bits, self.n, self.regrid_tol, self.regrids = lat_bits, 2 ** (lat_bits - 1), regrid_tol, 0
         self.pending_rebuild = False                 # chunked step only: drift seen, rebuild on the next step
@@ -736,12 +979,12 @@ class PackedTernaryState(_PackedMoments):
         self.am = self._abs_latent(self._snap(p, self.codes)).mean()
         self.g_ref = self.am.clamp_min(1e-12)
 
-    def _step_from_codes(self):
+    def _step_from_codes(self, chunk):
         """The rebuild's fixed point, s = (2 / n) * mean|clip(latent)|, solved exactly from a histogram of the
-        stored codes, so no float copy of the tensor is needed (chunked step only)."""
+        stored codes, `chunk` codes at a time, so no float copy of the tensor is needed (chunked step only)."""
         n, flat = self.n, self.codes.view(-1)
         counts = torch.zeros(n, dtype=torch.float64, device=self.device)
-        for _, _, e0, e1 in self._chunks(self.chunk):
+        for _, _, e0, e1 in self._chunks(chunk):
             counts += torch.bincount(self._absidx(flat[e0:e1]).to(torch.int64), minlength=n)
         lev = ((torch.arange(n, device=self.device, dtype=torch.float32) + 0.5) * self.s).double()   # |latent| per level
         s = (2.0 / n) * ((counts * lev).sum() / self.numel).clamp_min(1e-12)
@@ -752,18 +995,37 @@ class PackedTernaryState(_PackedMoments):
     # -- update -------------------------------------------------------------------------------------
 
     @torch.no_grad()
-    def step(self, grad, lr, weight_decay=0.0, consume_grad=False):
+    def step(self, grad, lr, weight_decay=0.0, consume_grad=False, coef=None, norm=False, prescale=None):
         """One AdamW step on this tensor from its gradient, in place.
-        consume_grad=True lets the step overwrite `grad` (saves one fp32 temporary)."""
-        g = self._grad(grad)
+        grad          fp32, or bf16 as the weight-gradient matmul leaves it under autocast. The fused kernel reads a
+                      bf16 gradient as it is (widening bf16 to fp32 is exact, so the update is the one its fp32
+                      copy would give, bit for bit); the plain paths widen it first.
+        consume_grad  True lets the step overwrite `grad` (saves one fp32 temporary).
+        coef          optional clip factor (0-dim fp32 tensor on the device, or a number): the step uses
+                      grad * coef, rounded per element as g.mul_(coef) rounds. In the kernel no scaled copy is made.
+        norm          True: return the L2 norm of grad before coef, as a 0-dim fp32 tensor (from the kernel's
+                      per-program sums of squares; on the plain paths torch.linalg.vector_norm of the fp32 gradient).
+        prescale      optional factor applied before everything else, the norm included (the trainer's 1/n of a
+                      head that ran in fp16): grad * prescale, then * coef, two roundings as two mul_ calls.
+        Returns that norm, or None."""
         self.t += 1
+        if self.fast and self._use_kernel():
+            self._read_drift()
+            if not self.pending_rebuild and (not _is_sum(grad) or _sum_view(grad, self) is not None):
+                return self._step_fused(grad, lr, weight_decay, coef, norm, prescale)
+        if _is_sum(grad):                            # rare: that step moves to a new grid, in plain PyTorch
+            grad, consume_grad = grad.take(), True
+        g, gnorm, own = self._prep_grad(grad, coef, norm, consume_grad, prescale)
         if self.fast:
-            if self._use_kernel():
-                return self._step_fused(g, lr, weight_decay, consume_grad)
-            return self._step_chunked(g, lr, weight_decay, consume_grad)
-        if self.chunk and self.chunk < self.numel:
-            return self._step_chunked(g, lr, weight_decay, consume_grad)
-        mbuf, upd = self._update(g.reshape(self.shape), lr, 0, self.nblocks, consume_grad)
+            self._step_chunked(g, lr, weight_decay, own)
+            return gnorm
+        # a drift sum or a rebuild left by a fast or chunked step (or a checkpoint) is taken up here, so it
+        # cannot outlive this step and be acted on later against another g_ref
+        self._read_drift()
+        if self.pending_rebuild or (self.chunk and self.chunk < self.numel):
+            self._step_chunked(g, lr, weight_decay, own)
+            return gnorm
+        mbuf, upd = self._update(g.reshape(self.shape), lr, 0, self.nblocks, own)
         p = self.codes.to(torch.float32).add_(0.5).mul_(self.s)
         if weight_decay:
             p.mul_(1 - lr * weight_decay)
@@ -778,18 +1040,22 @@ class PackedTernaryState(_PackedMoments):
         del p
         if mbuf is not None:
             self._store_m(mbuf, 0, self.nblocks)
+        return gnorm
 
     def _step_chunked(self, g, lr, weight_decay, consume_grad):
         self._read_drift()
         g, codes = g.reshape(-1), self.codes.view(-1)
-        s_old, rebuild = self.s, self.pending_rebuild
+        s_old, rebuild, chunk = self.s, self.pending_rebuild, self.chunk
         if rebuild:
-            self.s = self._step_from_codes()         # this step rounds straight onto the new grid
+            # bounded even with chunk=None: a rare rebuild must not need more transient memory than the fused
+            # step it stands in for (which needs none); only the order of the random draws depends on it
+            chunk = chunk or self.rebuild_chunk
+            self.s = self._step_from_codes(chunk)    # this step rounds straight onto the new grid
         # sums of |latent| before and after rounding; fp32 within a chunk, float64 across chunks
         pre = torch.zeros((), dtype=torch.float64, device=self.device)
         post = torch.zeros((), dtype=torch.float64, device=self.device)
         mbuf = None
-        for b0, b1, e0, e1 in self._chunks(self.chunk):
+        for b0, b1, e0, e1 in self._chunks(chunk):
             del mbuf                                             # free the previous chunk's buffer first
             mbuf, upd = self._update(g[e0:e1], lr, b0, b1, consume_grad)
             p = codes[e0:e1].to(torch.float32).add_(0.5).mul_(s_old)
@@ -812,27 +1078,33 @@ class PackedTernaryState(_PackedMoments):
             self.pending_rebuild = bool((live / self.g_ref - 1).abs() > self.regrid_tol)   # one host sync per tensor
 
 
+    def attach_drift_bank(self, bank, slot):
+        """Leave the fused step's sums in row `slot` of a DriftBank (None: back to a copy of this state's own)."""
+        self._read_drift()
+        self._bank = None if bank is None else (bank, slot)
+
     def _read_drift(self):
         """Turn the drift sum of the last fused step, if not read yet, into pending_rebuild. The sum was
         copied to pinned host memory without blocking; by the next step it has long arrived, and if it has
         not, this waits for it, so the outcome never depends on timing."""
         if self._drift is None:
             return
-        host, ev = self._drift
-        if not ev.query():
-            ev.synchronize()
+        src, ev = self._drift
+        if isinstance(src, DriftBank):
+            total = src.read(self._bank[1], ev)
+        else:
+            if not ev.query():
+                ev.synchronize()
+            total = float(src[0])
         if self._cache[2] is not self.g_ref:
             self._cache = self._cache[:2] + (self.g_ref, float(self.g_ref))
-        live = float(host[0]) / self.numel
+        live = total / self.numel
         self.pending_rebuild = abs(live / self._cache[3] - 1) > self.regrid_tol
         self._drift = None
 
-    def _step_fused(self, g, lr, weight_decay, consume_grad):
-        self._read_drift()
-        if self.pending_rebuild:                     # rare: this step moves to a new grid, in plain PyTorch
-            return self._step_chunked(g, lr, weight_decay, consume_grad)
-        if not g.is_contiguous():
-            g = g.contiguous()
+    def _step_fused(self, grad, lr, weight_decay, coef, norm, prescale=None):
+        """The kernel step (no pending rebuild: step() has checked). Returns the gradient's norm if asked for."""
+        g, gsc, g16, gq, cf = self._kernel_grad(grad, coef)
         mq, ms, vq, vs, consts = self._kernel_consts()
         rl = rm = vq
         if self.fast_rng == "torch":                 # the plain path's draws, in its order
@@ -840,27 +1112,61 @@ class PackedTernaryState(_PackedMoments):
             if self.m_q is not None and self.m_round == "sr":
                 rm = self._rand((self.nblocks, self.block))
         nprog = -(-self.nblocks // self.tile_rows)
-        part = _scratch(self.device, 2 * nprog)
-        _k_ternary[(nprog,)](self.codes, g, mq, ms, vq, vs, self.s, rl, rm, part,
-                             self.numel, self.nblocks, self.n, *self._kernel_args(lr, weight_decay), **consts)
-        sums = part[:2 * nprog].view(nprog, 2).sum(0)
+        npart = 3 if norm else 2
+        part = _scratch(self.device, npart * nprog)
+        _k_ternary[(nprog,)](self.codes, g, gsc, mq, ms, vq, vs, self.s, rl, rm, part, self._scalar_ptr(prescale),
+                             cf, self.numel, self.nblocks, self.n, *self._kernel_args(lr, weight_decay),
+                             G16=g16, GQ=gq, PRE=prescale is not None, COEF=coef is not None, SUMSQ=bool(norm), **consts)
+        if _is_sum(grad):
+            grad.free()                              # as take() would: the storage goes (after the launch, same stream)
         if self._cache[0] is not self.s:
             self._cache = (self.s, self.s / self.numel) + self._cache[2:]
+        if self._bank is not None:                   # the sums go straight into the bank's row; sent once per step
+            bank, slot = self._bank
+            sums = bank.dev[slot, :npart]
+            torch.sum(part[:npart * nprog].view(nprog, npart), 0, out=sums)
+            self.am = sums[1] * self._cache[1]
+            bank.written += 1
+            self._drift = (bank, bank.written)
+            return sums[2].sqrt() if norm else None
+        sums = part[:npart * nprog].view(nprog, npart).sum(0)
         self.am = sums[1] * self._cache[1]           # mean |latent| = s * sum |j + 0.5| / numel
         if self._host is None:
             self._host = torch.empty(1, dtype=torch.float32, pin_memory=True)
-            self._event = (torch.cuda.Event(), torch.cuda.current_stream(self.device))
+        # the event must be recorded on the stream the kernel and the copy run on, which may change between
+        # steps; the raw stream handle is a cheap check (building a Stream object costs more than the record)
+        raw = torch._C._cuda_getCurrentRawStream(self.device.index)
+        if self._event is None or self._event[2] != raw:
+            self._event = (torch.cuda.Event(), torch.cuda.current_stream(self.device), raw)
         self._host.copy_(sums[:1], non_blocking=True)
-        self._event[0].record(self._event[1])        # (looking the stream up costs more than the record)
+        self._event[0].record(self._event[1])
         self._drift = (self._host, self._event[0])
+        return sums[2].sqrt() if norm else None
 
     def state_dict(self):
         self._read_drift()
         return super().state_dict()
 
+    def check_state_dict(self, sd):
+        """As _PackedMoments.check_state_dict, and the dict's lat_bits must be this state's. A dict that
+        does not carry lat_bits (written before it was stored) is checked by its codes' range instead,
+        which catches only a dict written with more latent bits than this state has."""
+        if "lat_bits" in sd:
+            if sd["lat_bits"] != self.lat_bits:
+                raise ValueError(f"state_dict codes were written with lat_bits={sd['lat_bits']}, "
+                                 f"this state has lat_bits={self.lat_bits}")
+        else:
+            codes = sd.get("codes")
+            if torch.is_tensor(codes) and codes.numel():
+                lo, hi = (int(x) for x in torch.aminmax(codes))
+                if lo < -self.n or hi > self.n - 1:
+                    raise ValueError(f"state_dict codes span [{lo}, {hi}], outside [{-self.n}, {self.n - 1}]: "
+                                     f"the checkpoint was written with more than lat_bits={self.lat_bits}")
+        super().check_state_dict(sd)
+
     def load_state_dict(self, sd):
-        self._drift = None
         super().load_state_dict(sd)
+        self._drift = None
 
 
 # ----------------------------------------------------------------------------------------------
@@ -904,11 +1210,17 @@ class PackedFP16State(_PackedMoments):
         return self.w
 
     @torch.no_grad()
-    def step(self, grad, lr, weight_decay=0.0, consume_grad=False):
-        g, wf = self._grad(grad).reshape(-1), self.w.view(-1)
+    def step(self, grad, lr, weight_decay=0.0, consume_grad=False, coef=None, norm=False, prescale=None):
+        """One AdamW step from grad, in place; grad, coef, norm and prescale as in PackedTernaryState.step. Returns
+        the gradient's norm (after prescale, before coef) if norm=True, else None."""
         self.t += 1
-        if self._use_kernel():
-            return self._step_fused(g, lr, weight_decay)
+        if self._use_kernel() and (not _is_sum(grad) or _sum_view(grad, self) is not None):
+            return self._step_fused(grad, lr, weight_decay, coef, norm, prescale)
+        if _is_sum(grad):
+            grad, consume_grad = grad.take(), True
+        g, gnorm, own = self._prep_grad(grad, coef, norm, consume_grad, prescale)
+        g, wf = g.reshape(-1), self.w.view(-1)
+        consume_grad = own
         mbuf = None
         for b0, b1, e0, e1 in self._chunks(self.chunk):
             del mbuf                                             # free the previous chunk's buffer first
@@ -922,11 +1234,10 @@ class PackedFP16State(_PackedMoments):
             del w
             if mbuf is not None:
                 self._store_m(mbuf, b0, b1)                      # random draw 2: [blocks, 128]
+        return gnorm
 
-
-    def _step_fused(self, g, lr, weight_decay):
-        if not g.is_contiguous():
-            g = g.contiguous()
+    def _step_fused(self, grad, lr, weight_decay, coef, norm, prescale=None):
+        g, gsc, g16, gq, cf = self._kernel_grad(grad, coef)
         mq, ms, vq, vs, consts = self._kernel_consts()
         rw = rm = vq
         if self.fast_rng == "torch":                 # the plain path's draws (chunk=None), in its order
@@ -934,8 +1245,13 @@ class PackedFP16State(_PackedMoments):
             if self.m_q is not None and self.m_round == "sr":
                 rm = self._rand((self.nblocks, self.block))
         nprog = -(-self.nblocks // self.tile_rows)
-        _k_fp16[(nprog,)](self.w, g, mq, ms, vq, vs, rw, rm, self.numel, self.nblocks,
-                          *self._kernel_args(lr, weight_decay), **consts)
+        part = _scratch(self.device, nprog) if norm else vq
+        _k_fp16[(nprog,)](self.w, g, gsc, mq, ms, vq, vs, rw, rm, part, self._scalar_ptr(prescale), cf, self.numel,
+                          self.nblocks, *self._kernel_args(lr, weight_decay), G16=g16, GQ=gq, PRE=prescale is not None,
+                          COEF=coef is not None, SUMSQ=bool(norm), **consts)
+        if _is_sum(grad):
+            grad.free()
+        return part[:nprog].sum().sqrt() if norm else None
 
 
 # ----------------------------------------------------------------------------------------------
@@ -944,14 +1260,28 @@ class PackedFP16State(_PackedMoments):
 
 class PackedAdamW:
     """A list of packed states stepped from a list of gradients. Not a torch.optim.Optimizer: there are
-    no fp32 parameters to register. Set `.lr` (and `.weight_decay`) from the schedule, as with a group."""
+    no fp32 parameters to register. Set `.lr` (and `.weight_decay`) from the schedule, as with a group:
+    `.weight_decay` takes one number for every state or a list with one per state, and reads as the list.
+    state_dict() holds the states' live tensors; see _PackedMoments.state_dict."""
 
     def __init__(self, states, lr=1e-3, weight_decay=0.0):
         self.states = list(states)
         self.lr = lr
-        wd = weight_decay
-        self.weight_decay = list(wd) if isinstance(wd, (list, tuple)) else [wd] * len(self.states)
-        assert len(self.weight_decay) == len(self.states)
+        self.weight_decay = weight_decay
+
+    @property
+    def weight_decay(self):
+        return self._weight_decay
+
+    @weight_decay.setter
+    def weight_decay(self, wd):
+        self._weight_decay = self._wd_list(wd)
+
+    def _wd_list(self, wd):
+        wd = list(wd) if isinstance(wd, (list, tuple)) else [wd] * len(self.states)
+        if len(wd) != len(self.states):
+            raise ValueError(f"weight_decay has {len(wd)} entries for {len(self.states)} states")
+        return wd
 
     @classmethod
     def from_latents(cls, tensors, lr=1e-3, weight_decay=0.0, **kw):
@@ -985,6 +1315,14 @@ class PackedAdamW:
         return {"lr": self.lr, "weight_decay": self.weight_decay, "states": [st.state_dict() for st in self.states]}
 
     def load_state_dict(self, sd):
-        self.lr, self.weight_decay = sd["lr"], list(sd["weight_decay"])
-        for st, d in zip(self.states, sd["states"], strict=True):
+        """Every state's dict (and the weight decay) is checked before anything is changed, so a ValueError
+        leaves this optimizer as it was. The states adopt their dicts' tensors (see _PackedMoments)."""
+        states = list(sd["states"])
+        if len(states) != len(self.states):
+            raise ValueError(f"state_dict has {len(states)} states, this optimizer {len(self.states)}")
+        for st, d in zip(self.states, states):
+            st.check_state_dict(d)
+        wd = self._wd_list(sd["weight_decay"])
+        self.lr, self._weight_decay = sd["lr"], wd
+        for st, d in zip(self.states, states):
             st.load_state_dict(d)

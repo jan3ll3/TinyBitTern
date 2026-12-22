@@ -4,6 +4,10 @@ The arithmetic is that of model.forward: activations are quantized per token, so
 and values never change when later tokens arrive. Numerically the result can still differ from a full
 forward pass in the last bits (different summation order in attention), and with 4-bit activations such a
 difference can flip a rounding and move a logit by 0.1 or more.
+
+Blocks run in model.cfg.block_order(), as in model.forward, so a looped core runs loop_iters times; the cache
+holds one (keys, values) entry per use of a block in that order (new_cache), since each pass through a looped
+block sees different inputs.
 """
 from __future__ import annotations
 
@@ -17,6 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tbt.model import _apply_rope  # noqa: E402
 
 
+def new_cache(model):
+    """An empty cache for step_cached: one entry per block use in model.cfg.block_order()."""
+    if model.cfg.kv_heads != model.cfg.n_heads or model.cfg.window:
+        raise ValueError("examples/cached.py covers multi-head attention without a window; use tbt.infer")
+    return [None] * len(model.cfg.block_order())
+
+
 def _head(model, x):
     w = model.embed.weight if model.lm_head is None else model.lm_head.weight
     return F.linear(model.norm(x), w)
@@ -24,10 +35,15 @@ def _head(model, x):
 
 @torch.no_grad()
 def step_cached(model, tok, pos, cache):
-    """tok [B] at window position `pos` -> logits [B, V]; `cache` (one entry per block, None at start) grows."""
+    """tok [B] at window position `pos` -> logits [B, V]; `cache` (new_cache(model) at start: one entry per
+    block use in model.cfg.block_order()) grows."""
     x = model.embed(tok)[:, None]
     cos, sin = model.rope_cos[pos:pos + 1], model.rope_sin[pos:pos + 1]
-    for i, blk in enumerate(model.blocks):
+    order = model.cfg.block_order()
+    if len(cache) != len(order):
+        raise ValueError(f"cache has {len(cache)} entries but the model runs {len(order)} blocks: use new_cache(model)")
+    for i, b_i in enumerate(order):
+        blk = model.blocks[b_i]
         a = blk.attn
         b, _, c = x.shape
         q, k, v = a.qkv(x).split(c, dim=-1)
@@ -49,7 +65,8 @@ def prime(model, toks):
     t = toks.shape[1]
     cos, sin = model.rope_cos[:t], model.rope_sin[:t]
     cache = []
-    for blk in model.blocks:
+    for b_i in model.cfg.block_order():
+        blk = model.blocks[b_i]
         a = blk.attn
         b, _, c = x.shape
         q, k, v = a.qkv(x).split(c, dim=-1)
@@ -70,7 +87,7 @@ class StreamPredictor:
 
     def __init__(self, model, seq_len, context, device="cpu"):
         self.model, self.seq_len, self.context, self.device = model, seq_len, context, device
-        self.cache, self.pos, self.hist = [None] * len(model.blocks), 0, []
+        self.cache, self.pos, self.hist = new_cache(model), 0, []
 
     def feed(self, symbol: int) -> torch.Tensor:
         """Give the next known symbol; returns the logits [V] for the one after it."""

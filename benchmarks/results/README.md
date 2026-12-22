@@ -21,6 +21,38 @@ a `real1_fast` run (no clipping).
 | `step_1.52B_feasibility.json` | about 1.52B, d2048 × 26 | 4,096 | real_lagged (all steps in its exact two-pass phase), 4 timed steps |
 | `step_2.01B_feasibility.json` | about 2.01B, d2048 × 35 | 2,048 | real_lagged (all steps in its exact two-pass phase), 4 timed steps |
 
+## 2026-12-21-0.1.2-speed-memory (code of 0.1.2)
+
+The README's speed and memory comparison run again with 0.1.2's code (`061e931`): `benchmarks/stepprof.py`, one fresh
+process per file, 20 warm-up and 15 timed steps, GPT-2 vocabulary, TinyStories tokens (`data_ts`), context 512.
+Summarised in [docs/results.md](../../docs/results.md#012-against-the-references-2026-12-21). The 8-bit Adam
+reference was not run (no `bitsandbytes` in this environment).
+
+| File | Model | Tokens per step | Mode |
+|---|---|---|---|
+| `step_53M_packed.json`, `step_53M_recompute.json` | 53M, d512 × 8 | 16,384 | real_lagged, without and with `TBT_LEAN_RECOMPUTE=1` |
+| `step_53M_reference.json`, `step_53M_reference_chunked.json` | 53M | 16,384 | default, default_chunked |
+| `step_490M_packed.json`, `step_490M_recompute.json` | 490M, d1280 × 20 | 4,096 | real_lagged, without and with recompute |
+| `step_490M_reference.json`, `step_490M_reference_chunked.json` | 490M | 4,096 | default, default_chunked |
+| `step_1.09B_packed.json`, `step_1.09B_recompute.json` | 1.09B, d1664 × 28 | 4,096 | real_lagged, without and with recompute |
+
+## 2026-12-21-0.1.2-quality (code of 0.1.2)
+
+Quality runs of 0.1.2's options on the 6.8M model of the 2026-12-09 quality runs (d256 × 8, 8k vocabulary,
+TinyStories, 2,000 steps of 64 × 256 tokens, `train_real.py --fast`), seeds 1337 to 1339, one directory per run with
+its `args.json` (paths replaced by `data_ts8k` and `<out_dir>`) and `log.jsonl`. Summarised in
+[docs/results.md](../../docs/results.md#012s-options-on-the-68m-model-2026-12-21).
+
+| File | What |
+|---|---|
+| `<run>_s<seed>/` | `base` (the default), `acc32`, `acc16`, `acc8`, `acc4` (`--batch 16 --accum 4 --accum_bits N`), `loop` (`--loop_start 2 --loop_end 6 --loop_iters 2`), `plain12` (`--n_layers 12`), `gqa2` (`--n_kv_heads 2`), `win64` (`--window 64 --global_blocks 0,7`) |
+| `run_quality.py` | the script that ran them, in segments under 110 s (`--stop_after`, then `--resume`) |
+| `progress.txt` | its log of every segment (one segment hit the 110-s limit and its run resumed from the last checkpoint) |
+| `exact_s<seed>/` | control: the default with the exact clip on every step (`--clip_passes two`) |
+| `report.py`, `report.txt` | the paired summary against the default and against 0.1.1's runs |
+| `val_rescore.py`, `val_rescored.json` | every default and accumulation run's final checkpoint scored on the 40 × 64 and the 40 × 16 validation sets: the accumulation runs logged on 40 × 16 (`train_real.py` drew validation batches of `--batch` before the fix), and the docs use their 40 × 64 scores |
+| `accum_one_step_check.py`, `accum_one_step_check.txt` | one step from the same weights and sequences: batch 64 against 4 × 16 with 32-bit sums |
+
 ## 2026-12-09-audit (code of release 0.1.0; the spot check and stronger references on 0.1.1)
 
 Claims audit, same machine and software. Warm-up 20 and 15 timed steps per fresh process; all modes of one size in

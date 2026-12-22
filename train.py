@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import time
 
 import numpy as np
@@ -52,6 +53,9 @@ def parse():
     ap.add_argument("--steps", type=int, default=5000)
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--accum", type=int, default=1)
+    ap.add_argument("--loop_start", type=int, default=0, help="first block of the looped core")
+    ap.add_argument("--loop_end", type=int, default=0, help="one past the last block of the looped core")
+    ap.add_argument("--loop_iters", type=int, default=1, help="times the core runs per forward pass (1: no loop)")
     ap.add_argument("--lr", type=float, default=None, help="default: 2e-3 ternary, 6e-4 fp")
     ap.add_argument("--warmup", type=int, default=200)
     ap.add_argument("--wd", type=float, default=0.1)
@@ -93,7 +97,110 @@ def parse():
                     help="torch.compile mode; reduce-overhead uses CUDA graphs (helps small models)")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--device", default="cuda", help="cpu works for tiny smoke runs (use --no_compile)")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="replace the run already in --out_dir/--run (its checkpoints and log are removed first)")
     return ap.parse_args()
+
+
+# ----------------------------------------------------------------------------------------------
+# Files of a run (shared with train_real.py)
+# ----------------------------------------------------------------------------------------------
+
+RUN_FILES = ("last.pt", "best.pt", "packed.pt", "log.jsonl")
+
+
+def _replace(tmp, path, tries=8):
+    """os.replace, retried while another process holds `path` open. On Windows a reader (an export of best.pt, a
+    copy, an antivirus scan of the new file) makes the replace fail with PermissionError until it lets go."""
+    for i in range(tries):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05 * 2 ** i)                   # about 6 s in all
+
+
+def _free_tmp(path):
+    """A temporary name next to `path` that holds no file. A file left there by an earlier save (kept, or linked
+    by best.pt) is removed, never written into; if it cannot be removed (it is open), another name is used."""
+    for n in range(4):
+        tmp = f"{path}.tmp" + (str(n) if n else "")
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:
+            return tmp
+        except PermissionError:
+            continue
+        return tmp
+    raise PermissionError(f"no free temporary name next to {path}")
+
+
+def save_atomic(write, path, keep=False):
+    """Write a file through `write(tmp_path)` and move it over `path` only once it is complete, so an interrupted
+    save (killed, out of memory, disk full) leaves the previous file whole. A checkpoint is the only resume point.
+
+    Returns where the file now is. With `keep`, a finished file that cannot be moved over `path` (still held open
+    by another process after the retries) is not an error: it stays under its temporary name (`path`.tmp), a warning
+    says so, and that name is returned. A training run is not stopped by someone reading its checkpoint."""
+    path = os.fspath(path)
+    tmp = _free_tmp(path)
+    try:
+        write(tmp)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    try:
+        _replace(tmp, path)
+    except PermissionError:
+        if not keep:
+            os.remove(tmp)
+            raise
+        print(f"warning: {path} is held open by another process; this save is kept as {tmp} (the next one "
+              f"tries again)", flush=True)
+        return tmp
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return path
+
+
+def copy_atomic(src, dst, keep=False):
+    """`dst` becomes a copy of the finished file `src`: a hard link where the file system allows one (no second
+    write of a checkpoint; safe because every save here replaces its file instead of writing into it), else a copy.
+    `keep` and the return value are save_atomic's."""
+    def write(tmp):
+        try:
+            os.link(src, tmp)
+        except OSError:
+            shutil.copyfile(src, tmp)
+    return save_atomic(write, dst, keep=keep)
+
+
+def check_run_dir(run_dir, overwrite):
+    """The files of an earlier run in `run_dir` (checkpoints, or a log with records), to be removed when the new
+    run starts. Without `overwrite` such a directory is refused: two runs would otherwise mix in one log, and the
+    new run's first evaluation would replace the earlier run's best.pt. Has no effect on the files."""
+    old = [f for f in RUN_FILES if os.path.exists(os.path.join(run_dir, f))]
+    if not any(f != "log.jsonl" or os.path.getsize(os.path.join(run_dir, f)) for f in old):
+        return old                                      # nothing but an empty log (a run that never evaluated)
+    if not overwrite:
+        raise SystemExit(f"{run_dir} already holds a run ({', '.join(old)}): continue it with --resume (train_real.py), "
+                         "replace it with --overwrite, or choose another --run")
+    return old
+
+
+def start_run_dir(run_dir, old, args):
+    """Remove the earlier run's files found by check_run_dir, write args.json and open a new log."""
+    os.makedirs(run_dir, exist_ok=True)
+    for f in old:
+        os.remove(os.path.join(run_dir, f))
+    with open(os.path.join(run_dir, "args.json"), "w") as f:
+        json.dump(vars(args), f, indent=2)
+    return open(os.path.join(run_dir, "log.jsonl"), "w")
 
 
 def lr_wd_at(step, args, peak):
@@ -129,9 +236,9 @@ class Batches:
 
 
 @torch.no_grad()
-def dead_units(model, val, iters=4):
+def dead_units(model, val, iters=4, split=1):
     """Per-layer fraction of FFN units whose down_proj input is exactly 0 on every token of
-    `iters` fixed val batches."""
+    `iters` fixed val batches (each run in `split` equal parts, as evaluate)."""
     fired, hooks = [], []
     for blk in model.blocks:
         f = torch.zeros(blk.ffn.ffn_dim, dtype=torch.bool, device=model.embed.weight.device)
@@ -144,8 +251,9 @@ def dead_units(model, val, iters=4):
     try:
         for _ in range(iters):
             x, _ = val.get(rng)
-            with torch.autocast(DEVICE_TYPE, dtype=torch.bfloat16):
-                model(x)
+            for xi in x.chunk(split):
+                with torch.autocast(DEVICE_TYPE, dtype=torch.bfloat16):
+                    model(xi)
     finally:
         for h in hooks:
             h.remove()
@@ -212,15 +320,19 @@ def weight_stats(model):
 
 
 @torch.no_grad()
-def evaluate(model, val, iters):
+def evaluate(model, val, iters, split=1):
+    """Mean loss over `iters` fixed val batches, each run in `split` equal parts (with --accum: val.batch is
+    --batch x --accum and split is --accum, so a run is scored on the sequences one batch of the update's size gives,
+    --batch at a time; the mean over equal parts is the batch's mean)."""
     model.eval()
     rng = np.random.default_rng(0)  # same batches every eval and every run
     losses = []
     for _ in range(iters):
         x, y = val.get(rng)
-        with torch.autocast(DEVICE_TYPE, dtype=torch.bfloat16):
-            _, loss = model(x, y)
-        losses.append(loss.item())
+        for xi, yi in zip(x.chunk(split), y.chunk(split)):
+            with torch.autocast(DEVICE_TYPE, dtype=torch.bfloat16):
+                _, loss = model(xi, yi)
+            losses.append(loss.item())
     model.train()
     return float(np.mean(losses))
 
@@ -242,7 +354,11 @@ def main():
                  n_heads=args.n_heads, ffn_dim=args.ffn_dim, quant=args.quant, act_bits=start_bits,
                  hadamard=args.hadamard, hadamard_layers=args.hadamard_layers, bias=args.bias,
                  ffn_act=args.ffn_act,
-                 tie_embeddings=not args.no_tie)
+                 tie_embeddings=not args.no_tie, loop_start=args.loop_start, loop_end=args.loop_end,
+                 loop_iters=args.loop_iters)
+    cfg.block_order()                                     # checks the loop range
+    run_dir = os.path.join(args.out_dir, args.run)
+    old_run = check_run_dir(run_dir, args.overwrite)      # before anything is built: refuse early
     model = TernaryLM(cfg).to(device)
     peak = args.lr or (2e-3 if args.quant == "ternary" else 6e-4)
 
@@ -307,17 +423,17 @@ def main():
     fwd = model if args.no_compile else torch.compile(model, mode=args.compile_mode)
 
     train = Batches(os.path.join(args.data, "train.bin"), args.seq_len, args.batch, device)
-    val = Batches(os.path.join(args.data, "val.bin"), args.seq_len, args.batch, device)
+    # validation batches of the update's size, evaluated --batch at a time (see evaluate): with --accum a run is scored
+    # on the same sequences as one batch of that size (0.1.1 drew --batch, a different and smaller set)
+    val = Batches(os.path.join(args.data, "val.bin"), args.seq_len, args.batch * args.accum, device)
     rng = np.random.default_rng(args.seed)
 
-    run_dir = os.path.join(args.out_dir, args.run)
-    os.makedirs(run_dir, exist_ok=True)
-    json.dump(vars(args), open(os.path.join(run_dir, "args.json"), "w"), indent=2)
-    log = open(os.path.join(run_dir, "log.jsonl"), "a")
+    log = start_run_dir(run_dir, old_run, args)
     switch_step = int(args.steps * args.a8_frac) if start_bits != final_bits else -1
     tok_per_step = args.batch * args.accum * args.seq_len
     best = float("inf")
     t0 = time.time()
+    t_skip = 0.0                                          # seconds in eval and checkpoints since the last log line
     clip_hits = torch.zeros((), device=device)
 
     for step in range(args.steps + 1):
@@ -326,11 +442,14 @@ def main():
             print(f"step {step}: switching activations A{start_bits} -> A{final_bits}")
 
         if step % args.eval_every == 0 or step == args.steps:
-            vl = evaluate(fwd, val, args.eval_iters)
+            if device == "cuda":
+                torch.cuda.synchronize()                  # queued training work is timed as training
+            t_eval = time.time()
+            vl = evaluate(fwd, val, args.eval_iters, split=args.accum)
             zero = None
             if args.quant == "ternary":
                 zero = float(np.mean([m.ternary_stats()["zero"] for m in model.bitlinears()]))
-            dead = dead_units(model, val)
+            dead = dead_units(model, val, split=args.accum)
             rec = {"step": step, "val_loss": vl, "val_ppl": math.exp(vl), "act_bits": model.cfg.act_bits,
                    "tokens": step * tok_per_step, "zero_frac": zero, "dead": dead}
             if lowbit and args.lat_bits < 32 and step:
@@ -343,11 +462,14 @@ def main():
             log.write(json.dumps(rec) + "\n"); log.flush()
             ckpt = {"cfg": model.cfg.to_dict(), "model": model.state_dict(), "step": step, "val_loss": vl,
                     "meta": meta}
-            torch.save(ckpt, os.path.join(run_dir, "last.pt"))
+            last = os.path.join(run_dir, "last.pt")
+            saved = save_atomic(lambda p: torch.save(ckpt, p), last, keep=True)   # a reader of last.pt: kept aside
             # only compare like with like: "best" is tracked in the final activation precision
             if vl < best and model.cfg.act_bits == final_bits:
                 best = vl
-                torch.save(ckpt, os.path.join(run_dir, "best.pt"))
+                copy_atomic(saved, os.path.join(run_dir, "best.pt"), keep=True)
+            del ckpt
+            t_skip += time.time() - t_eval                # tok/s counts training steps only, as train_real.py's
         if step == args.steps:
             break
 
@@ -358,11 +480,18 @@ def main():
                 if g["decays"]:
                     g["weight_decay"] = wd
 
+        loss_sum = None                                   # the update's mean loss, as train_real.py logs it
         for _ in range(args.accum):
             x, y = train.get(rng)
             with torch.autocast(DEVICE_TYPE, dtype=torch.bfloat16):
                 _, loss = fwd(x, y)
             (loss / args.accum).backward()
+            # a scalar on the device, no sync; a copy before the next micro-batch, whose forward may reuse the
+            # output's memory (CUDA graphs under --compile_mode reduce-overhead)
+            if loss_sum is None:
+                loss_sum = loss.detach() if args.accum == 1 else loss.detach().clone()
+            else:
+                loss_sum = loss_sum + loss.detach()
         gn = clipper(model, args)
         clip_hits += gn > args.grad_clip  # stays on the device; read at the next log step
         tracking = lb_opt is not None and step % args.log_every == 0
@@ -375,13 +504,14 @@ def main():
         if step % args.log_every == 0:
             if device == "cuda":
                 torch.cuda.synchronize()
-            dt = time.time() - t0
-            t0 = time.time()
+            dt = time.time() - t0 - t_skip                # training steps only: eval and checkpoints excluded
+            t0, t_skip = time.time(), 0.0
             tps = tok_per_step * (args.log_every if step else 1) / dt
-            print(f"step {step:5d}  loss {loss.item():.4f}  lr {lr:.2e}  wd {wd:.2f}  gnorm {gn.item():.2f}  "
+            lv = loss_sum.item() / args.accum
+            print(f"step {step:5d}  loss {lv:.4f}  lr {lr:.2e}  wd {wd:.2f}  gnorm {gn.item():.2f}  "
                   f"{tps / 1e3:.1f}k tok/s")
             n_since = args.log_every if step else 1
-            rec = {"step": step, "loss": loss.item(), "lr": lr, "gnorm": gn.item(),
+            rec = {"step": step, "loss": lv, "lr": lr, "gnorm": gn.item(),
                    "clip_frac": clip_hits.item() / n_since}
             clip_hits.zero_()
             if tracking and lb_opt.last_track:
@@ -389,13 +519,14 @@ def main():
             log.write(json.dumps(rec) + "\n")
             log.flush()  # sweep.py reads this file for live progress
             # stop a run that has blown up (worse than a uniform guess) instead of finishing it
-            if not math.isfinite(loss.item()) or (step > args.warmup and loss.item() > math.log(vocab) + 1):
-                log.write(json.dumps({"step": step, "diverged": True, "loss": loss.item()}) + "\n")
+            if not math.isfinite(lv) or (step > args.warmup and lv > math.log(vocab) + 1):
+                log.write(json.dumps({"step": step, "diverged": True, "loss": lv}) + "\n")
                 log.flush()
-                print(f"DIVERGED at step {step}: loss {loss.item()}")
+                print(f"DIVERGED at step {step}: loss {lv}")
                 raise SystemExit(3)
 
     print(f"done. best val loss (A{final_bits}) {best:.4f}  -> {run_dir}")
+    log.close()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+final validation loss (nats) at step 2000 per seed; difference against base, paired by seed
+base     1.9259 1.9597 1.9159  mean 1.9339  tok/s 347k  step peak 913 MiB
+acc32    1.9349 1.9592 1.9089  mean 1.9343  vs base +0.0005 (se 0.0047, n 3)  per seed +0.0090 -0.0006 -0.0070  tok/s 144k  step peak 307 MiB
+acc16    1.9282 1.9467 1.9136  mean 1.9295  vs base -0.0043 (se 0.0045, n 3)  per seed +0.0023 -0.0130 -0.0023  tok/s 142k  step peak 307 MiB
+acc8     1.9323 1.9558 1.9111  mean 1.9330  vs base -0.0008 (se 0.0036, n 3)  per seed +0.0064 -0.0040 -0.0049  tok/s 142k  step peak 307 MiB
+acc4     1.9519 1.9615 1.9408  mean 1.9514  vs base +0.0176 (se 0.0079, n 3)  per seed +0.0260 +0.0018 +0.0249  tok/s 142k  step peak 307 MiB
+loop     1.9422 1.9287 1.9163  mean 1.9291  vs base -0.0048 (se 0.0139, n 3)  per seed +0.0163 -0.0310 +0.0003  tok/s 216k  step peak 1059 MiB
+           step 500: +0.0488 (se 0.0398)
+           step 1000: +0.0105 (se 0.0196)
+           step 1500: -0.0022 (se 0.0155)
+plain12  1.9356 1.9151 1.9052  mean 1.9186  vs base -0.0152 (se 0.0158, n 3)  per seed +0.0097 -0.0446 -0.0108  tok/s 247k  step peak 1066 MiB
+           step 500: +0.0498 (se 0.0490)
+           step 1000: +0.0038 (se 0.0217)
+           step 1500: -0.0120 (se 0.0182)
+gqa2     1.9535 1.9334 1.9472  mean 1.9447  vs base +0.0109 (se 0.0186, n 3)  per seed +0.0276 -0.0263 +0.0313  tok/s 358k  step peak 912 MiB
+           step 500: -0.0189 (se 0.0414)
+           step 1000: +0.0062 (se 0.0209)
+           step 1500: +0.0097 (se 0.0192)
+win64    1.9400 1.9383 1.9147  mean 1.9310  vs base -0.0029 (se 0.0103, n 3)  per seed +0.0141 -0.0214 -0.0013  tok/s 352k  step peak 913 MiB
+           step 500: -0.0126 (se 0.0442)
+           step 1000: -0.0061 (se 0.0127)
+           step 1500: -0.0031 (se 0.0116)
+exact    1.9198 1.9348 1.9252  mean 1.9266  vs base -0.0073 (se 0.0099, n 3)  per seed -0.0061 -0.0250 +0.0093  tok/s 223k  step peak 937 MiB
+           step 500: -0.0015 (se 0.0278)
+           step 1000: -0.0058 (se 0.0119)
+           step 1500: -0.0075 (se 0.0104)
+base against 0.1.1 packed: +0.0049 (se 0.0085, n 3)
+base against fp32 state (train.py, 0.1.1 runs): +0.0169 (se 0.0162, n 3)

@@ -1,0 +1,118 @@
+{
+ "shape": "custom",
+ "opt": "fp32",
+ "batch": 8,
+ "seq": 512,
+ "gpu_before": {
+  "read": true,
+  "util_pct": 0.0,
+  "used_mib": 1071.0,
+  "time": "2026-12-21 16:28:55"
+ },
+ "idle_mib": 2048.0,
+ "quiet_before": true,
+ "runs": [
+  {
+   "shape": "custom",
+   "opt": "packed",
+   "mode": "real_lagged",
+   "batch": 8,
+   "seq": 512,
+   "tokens": 4096,
+   "device": "cuda",
+   "torch": "2.11.0+cu128",
+   "chunk": 1024,
+   "clip_passes": "one",
+   "fast_layers": true,
+   "fast_opt": true,
+   "lagged_clip": true,
+   "block_recompute": true,
+   "stored_bytes": 2304361792,
+   "data": "data_ts\\train.bin",
+   "first_steps_s": [
+    17.87,
+    0.8
+   ],
+   "loss_after_2_steps": 9.74242115020752,
+   "passes": 1,
+   "cold_peak_alloc_gib": 4.641435146331787,
+   "cold_peak_reserved_gib": 5.021484375,
+   "rest_alloc_before_gc_gib": 2.18115234375,
+   "rest_alloc_gib": 2.18115234375,
+   "step_s": {
+    "median": 0.8034047000110149,
+    "min": 0.7991122000385076,
+    "p10": 0.7999813999049366,
+    "p90": 0.8039812999777496,
+    "n": 15
+   },
+   "tok_per_s": 5098.302262787164,
+   "tok_per_s_p10_p90": [
+    5094.645858197645,
+    5120.1190433761785
+   ],
+   "peak_alloc_gib": 3.5116934776306152,
+   "peak_reserved_gib": 5.021484375,
+   "regrids": 0,
+   "steps_done": 35,
+   "loss_last": 6.092524528503418,
+   "fast_compiled": 13,
+   "fast_failed": {},
+   "fast_checks_worst": 0.0035211266949772835,
+   "events": {
+    "per_step_s": {
+     "head_forward": 0.04382788486480714,
+     "forward": 0.14834628677368164,
+     "update_ternary": 0.04845424803085631,
+     "update_embedding": 0.004142705595493317,
+     "step": 0.8035797943115235,
+     "forward_without_head": 0.1045184019088745,
+     "backward_rest": 0.6026365539114922
+    },
+    "calls_per_step": {
+     "head_forward": 1.0,
+     "forward": 1.0,
+     "update_ternary": 112.0,
+     "update_embedding": 1.0,
+     "step": 1.0
+    },
+    "host_step_s": 0.8047809500130825,
+    "steps": 20,
+    "host_queue_s": {
+     "head_forward": 0.0011849200003780425,
+     "forward": 0.025655385013669728,
+     "update_ternary": 0.06204574496950954,
+     "update_embedding": 0.005777950002811849
+    },
+    "note": "head_forward = the head's forward and both of its gradients (chunked_ce computes them in forward); backward_rest holds no head matrix multiply"
+   },
+   "instr_skipped": "fast path (compiled layers or fused kernel): see events",
+   "ok": true,
+   "device_used_gib_end": 6.154052734375,
+   "reserved_gib_end": 5.021484375,
+   "wall_s": 69.8,
+   "gpu_after": {
+    "read": true,
+    "util_pct": 0.0,
+    "used_mib": 1071.0,
+    "time": "2026-12-21 16:30:10"
+   }
+  }
+ ],
+ "summary": {
+  "real_lagged": {
+   "tok_per_s_median": 5098.302262787164,
+   "tok_per_s_range": [
+    5098.302262787164,
+    5098.302262787164
+   ],
+   "peak_alloc_gib": 3.5116934776306152,
+   "peak_reserved_gib": 5.021484375,
+   "runs": 1,
+   "cold_peak_alloc_gib": 4.641435146331787,
+   "cold_peak_reserved_gib": 5.021484375,
+   "device_used_gib_end": 6.154052734375
+  }
+ },
+ "chunk": 1024
+}

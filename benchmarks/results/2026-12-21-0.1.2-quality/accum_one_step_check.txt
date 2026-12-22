@@ -1,0 +1,15 @@
+2026-12-21, code of 061e931, RTX 5060 Ti. Relative L2 difference of each state's gradient, largest over all states
+(first three states shown). "fp32 ref" is the eager path without autocast; the other two use bf16 autocast.
+
+$ PYTHONPATH=. python benchmarks/results/2026-12-21-0.1.2-quality/accum_one_step_check.py eager
+eager loss 9.061666488647461 9.061467170715332 9.061469078063965 gnorm 3.5790205001831055 3.606642007827759 3.606640577316284
+batch64 vs fp32 ref: (0.3770051896572113, {'blocks.7.ffn.down.weight': 0.2863, 'blocks.7.ffn.gate_up.weight': 0.344, 'blocks.7.attn.o.weight': 0.0923})
+accum4 vs fp32 ref: (0.376989483833313, {'blocks.7.ffn.down.weight': 0.2863, 'blocks.7.ffn.gate_up.weight': 0.344, 'blocks.7.attn.o.weight': 0.0923})
+accum4 vs batch64: (0.002796446206048131, {'blocks.7.ffn.down.weight': 0.0021, 'blocks.7.ffn.gate_up.weight': 0.0028, 'blocks.7.attn.o.weight': 0.0018})
+
+$ PYTHONPATH=. python benchmarks/results/2026-12-21-0.1.2-quality/accum_one_step_check.py fast
+fast loss 9.061666488647461 9.062808990478516 9.062809944152832 gnorm 3.5790205001831055 3.638026237487793 3.637941598892212
+batch64 vs fp32 ref: (0.3859744369983673, {'blocks.7.ffn.down.weight': 0.2917, 'blocks.7.ffn.gate_up.weight': 0.3486, 'blocks.7.attn.o.weight': 0.092})
+accum4 vs fp32 ref: (0.3859787583351135, {'blocks.7.ffn.down.weight': 0.2917, 'blocks.7.ffn.gate_up.weight': 0.3486, 'blocks.7.attn.o.weight': 0.092})
+accum4 vs batch64: (0.0030815007630735636, {'blocks.7.ffn.down.weight': 0.002, 'blocks.7.ffn.gate_up.weight': 0.0027, 'blocks.7.attn.o.weight': 0.0018})
+The bf16-against-fp32 difference at initialization (0.38) is the same with and without accumulation; it was not investigated here.

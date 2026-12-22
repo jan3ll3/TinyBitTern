@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tinybittern"
-version = "0.1.1"
+version = "0.1.2"
 description = "Memory-efficient training of ternary-weight, 4-bit-activation transformers with packed low-bit training state"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,11 +27,12 @@ gpu = [
   "triton>=3.2; platform_system == 'Linux'",
   "triton-windows>=3.2; platform_system == 'Windows'",
 ]
-# Tokenising TinyStories or your own text with the GPT-2 BPE (scripts/prepare_data.py).
-data = ["tiktoken>=0.7"]
+# Preparing datasets (scripts/prepare_data.py): the GPT-2 BPE, and the TinyStories download (without --text).
+data = ["tiktoken>=0.7", "huggingface_hub>=0.20"]
 # Loading .safetensors models and sampling text (scripts/generate.py, docs/example_model.md).
 generate = ["safetensors>=0.4", "tiktoken>=0.7"]
-test = ["pytest>=8"]
+# safetensors: tests/test_example_model.py skips its .safetensors round trips without it.
+test = ["pytest>=8", "safetensors>=0.4"]
 
 [project.urls]
 Repository = "https://github.com/jan3ll3/TinyBitTern"

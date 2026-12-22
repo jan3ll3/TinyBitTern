@@ -25,11 +25,13 @@ wrapping Tensor.item, tolist, __bool__, __float__ and __int__. No file of the pr
 Further real-path modes: real1_fopt (fused optimizer kernel only); real1_fast / real2_fast (fused kernel and
 compiled lean layers: train_real.py --fast, one or two passes); real_lagged (real1_fast with the lagged clip:
 train_real.py --fast --clip_passes lagged); real1_lean / real2_lean (compiled layers, no fused kernel: what
-train_real.py runs with TBT_LEAN_FAST=1 and without --fast). Reference mode default_chunked: the compiled
-reference with the head and cross-entropy computed in chunks of --chunk tokens (tbt.lean.chunked_ce), to separate
-that saving from the low-bit state's. Stronger references default_chunked_<options>, options joined by "_": 8bit
-(bitsandbytes AdamW8bit moments), oib (optimizer step inside backward, no clip), ckpt (activation checkpointing per
-block); for example default_chunked_8bit_oib_ckpt. See build_strong_reference.
+train_real.py runs with TBT_LEAN_FAST=1 and without --fast). The synchronize-wrapper split runs for real2 and
+real1 only: the fast-path modes get the CUDA-event split, which leaves the functions the compiled layers call
+alone. Reference mode default_chunked: the compiled reference with the head and cross-entropy computed in chunks
+of --chunk tokens (tbt.lean.chunked_ce), to separate that saving from the low-bit state's. Stronger references
+default_chunked_<options>, options joined by "_": 8bit (bitsandbytes AdamW8bit moments), oib (optimizer step inside
+backward, no clip), ckpt (activation checkpointing per block); for example default_chunked_8bit_oib_ckpt. See
+build_strong_reference.
 
   python benchmarks/stepprof.py --shape full --opt fp32 --modes eager,default --profile
   python benchmarks/stepprof.py --shape full --modes "default,real2,real1" --profile --chunk 1024
@@ -80,9 +82,11 @@ def make_batches(shape, seq, batch, device):
 
 def event_split(tr, step, n):
     """GPU time of the parts of a packed-path step from CUDA events, with NO extra synchronize: the events are queued
-    with the work and read after the last step. forward includes the head's forward; the two update entries are the
-    callbacks that run inside backward (norm bookkeeping + the packed update of one tensor); backward_rest is the
-    step minus everything else (layer backward arithmetic, head backward, clip, AdamW on the gains, host reads)."""
+    with the work and read after the last step. head_forward is the chunked_ce call, which computes the head's
+    forward AND both of its gradients (input and embedding: two of the head's three matrix multiplies) during the
+    forward pass, so forward includes them too; the two update entries are the callbacks that run inside backward
+    (norm bookkeeping + the packed update of one tensor); backward_rest is the step minus everything else (layer
+    backward arithmetic, the head backward's scaling of the stashed gradients, clip, AdamW on the gains, host reads)."""
     import tbt.lean as lean_mod          # lean_forward looks chunked_ce up in its own module
     rec, ev = [], lambda: torch.cuda.Event(enable_timing=True)   # noqa: E731
     cpu = defaultdict(float)
@@ -128,7 +132,9 @@ def event_split(tr, step, n):
     per["forward_without_head"] = per.get("forward", 0) - per.get("head_forward", 0)
     per["backward_rest"] = per["step"] - per.get("forward", 0) - per.get("update_ternary", 0) - per.get("update_embedding", 0)
     return {"per_step_s": per, "calls_per_step": {k: v / n for k, v in cnt.items()}, "host_step_s": statistics.median(host), "steps": n,
-            "host_queue_s": {k: v / n for k, v in cpu.items()}}
+            "host_queue_s": {k: v / n for k, v in cpu.items()},
+            "note": "head_forward = the head's forward and both of its gradients (chunked_ce computes them in forward); "
+                    "backward_rest holds no head matrix multiply"}
 
 
 def med(xs):
@@ -342,7 +348,10 @@ def run_real(a, res):
         res["fast_checks_worst"] = max((float(v[1]) for v in info["checks"].values()), default=0.0)
     if cuda and not a.mode.startswith("profile"):
         res["events"] = event_split(tr, step, a.event_steps)
-    if fast_opt or a.no_instr:        # the synchronize wrappers below are written for the plain path
+    if fast_opt or fast_layers or a.no_instr:
+        # the synchronize wrappers below are written for the plain path: swapping the module globals that the compiled
+        # lean layers read (_eff_weight, unpack_nibbles, pack_nibbles) would recompile them with the wrappers inside
+        res["instr_skipped"] = "no_instr" if a.no_instr else "fast path (compiled layers or fused kernel): see events"
         res["ok"] = True
         return res
 
@@ -735,6 +744,7 @@ def show(r):
         e = r["events"]["per_step_s"]
         print("     GPU time per step from events (no extra synchronize): " + ", ".join(
             f"{k} {e.get(k, 0) * 1e3:.1f} ms" for k in ("step", "forward_without_head", "head_forward", "update_ternary", "update_embedding", "backward_rest")))
+        print("     (head_forward = the head's forward and both of its gradients, which chunked_ce computes in forward)")
         hq = r["events"].get("host_queue_s", {})
         print(f"     host time to queue the forward {hq.get('forward', 0) * 1e3:.1f} ms (GPU time of it {e.get('forward', 0) * 1e3:.1f} ms); "
               f"of which head {hq.get('head_forward', 0) * 1e3:.1f} ms")

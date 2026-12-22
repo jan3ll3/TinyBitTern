@@ -111,6 +111,36 @@ def quiet(state, max_util=10.0, max_mib=1024.0):
     return bool(state.get("read")) and state["util_pct"] < max_util and state["used_mib"] < max_mib
 
 
+def _pid_alive(pid):
+    """True if a process with this id exists (on Windows through OpenProcess, elsewhere signal 0)."""
+    if os.name == "nt":
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return bool(ok) and code.value == 259                           # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _stale_lock():
+    """The lock's owner pid if that process no longer runs (a killed benchmark leaves its lock behind), else None."""
+    with contextlib.suppress(Exception):
+        words = (LOCK / "owner.txt").read_text().split()
+        pid = int(words[words.index("pid") + 1])
+        if not _pid_alive(pid):
+            return pid
+    return None
+
+
 @contextlib.contextmanager
 def gpu_lock(name, device, wait_s=0):
     """Hold <repository root>/.gpu.lock (a directory; creating it fails if another process has it).
@@ -125,6 +155,11 @@ def gpu_lock(name, device, wait_s=0):
             os.mkdir(LOCK)
             break
         except FileExistsError:
+            dead = _stale_lock()
+            if dead is not None:
+                print(f"GPU lock {LOCK}: its owner (pid {dead}) is no longer running; taking it over", flush=True)
+                shutil.rmtree(LOCK, ignore_errors=True)
+                continue
             if time.time() - t0 >= wait_s:
                 owner = ""
                 with contextlib.suppress(Exception):
@@ -591,7 +626,14 @@ def show(res):
         print(f"   real path, {res['passes']} backward pass(es), head chunk {res['chunk']}; parameters {res['params'] / 1e6:.1f}M "
               f"({res['ternary_params'] / 1e6:.1f}M ternary)")
         print(f"   stored between steps {g(res['weights'])} by tensor sizes; allocated at rest {g(res['rest_alloc'])}")
-        print(f"   kept after forward   {g(f['saved'])}  = {f['saved'] / tok:,.0f} bytes per token (forward peak {g(f['fwd_peak'])})")
+        if "lean_saved_bytes" in f:      # the rest is per model, not per token: the head's fp32 [vocab, d] embedding gradient
+            act = f["lean_saved_bytes"]
+            print(f"   kept after forward   {g(f['saved'])} (forward peak {g(f['fwd_peak'])}): activations {g(act)} = "
+                  f"{act / tok:,.0f} bytes per token, the rest {g(f['saved'] - act)} does not grow with the batch "
+                  f"(the head's fp32 embedding gradient, computed in forward)")
+        else:
+            print(f"   kept after forward   {g(f['saved'])}  (forward peak {g(f['fwd_peak'])}; includes the head's fp32 "
+                  f"embedding gradient, which does not grow with the batch)")
         print(f"   STEP PEAK            {g(res['step_peak'])}  (5 steps) = {g(res['step_over_rest'])} over rest"
               + (f"; reserved {g(res['step_peak_reserved'])}" if "step_peak_reserved" in res else ""))
         return
@@ -651,7 +693,10 @@ def child(a, batch, extra=(), dims=None):
 
 def sweep(a):
     """Peak memory is close to linear in the batch. Measure two batches, predict the largest that fits under
-    the cap, then walk up or down from the prediction until the boundary is between two neighbours."""
+    the cap, then walk up or down from the prediction until the boundary is between two neighbours. The fit is
+    to allocated peaks while the cap limits reserved memory, so the walk can run out of probes short of the
+    boundary: then bisect between the largest batch that fits and the smallest larger one that does not (or
+    gallop up), up to --max_probes more runs. "bracketed" says whether the two ended at most one step apart."""
     s = SHAPES[a.shape]
     seq = a.seq or s["seq"]
     pts = {}
@@ -694,15 +739,29 @@ def sweep(a):
         fit = {"bytes_per_seq": k, "bytes_per_token": k / seq, "fixed": c, "step": step, "predicted": pred}
     else:
         fit = {}
+        step = max(1, round(b0 * 0.03))
+    up = step
+    for _ in range(a.max_probes):
+        best = max(b for b, r in pts.items() if r.get("ok"))
+        above = [b for b, r in pts.items() if not r.get("ok") and b > best]
+        if above and min(above) - best <= step:
+            break
+        if above:
+            get((best + min(above)) // 2)
+        else:
+            up *= 2
+            get(best + up)
     ok = [b for b, r in pts.items() if r.get("ok")]
     bad = [b for b, r in pts.items() if not r.get("ok")]
     best = max(ok)
+    above = [b for b in bad if b > best]
+    bracketed = bool(above) and min(above) - best <= step
     final = child(a, best)          # the split at the largest batch that fits, with the body-only pass
     if not final.get("ok"):
         final = pts[best]
     return {"shape": a.shape, "path": a.path, "opt": a.opt, "compiled": bool(a.compile), "seq": seq,
-            "cap_gib": pts[best].get("cap_gib"), "max_batch": best, "max_tokens": best * seq, "smallest_failing_batch": min(bad) if bad else None,
-            "fit": fit, "at_max": final,
+            "cap_gib": pts[best].get("cap_gib"), "max_batch": best, "max_tokens": best * seq,
+            "smallest_failing_batch": min(above) if above else None, "bracketed": bracketed, "step": step, "fit": fit, "at_max": final,
             "points": {str(b): ({"ok": True, "step_peak": r["step_peak"], "reserved": r.get("step_peak_reserved")}
                                 if r.get("ok") else {"ok": False, "stage": r.get("oom_stage"), "error": r.get("error", "")[:200]})
                        for b, r in sorted(pts.items())}}
@@ -800,6 +859,10 @@ def main():
             if res.get("max_batch"):
                 print(f"   LARGEST THAT FITS: batch {res['max_batch']} = {res['max_tokens']:,} tokens per step "
                       f"under {res['cap_gib']:.2f} GiB")
+                if not res.get("bracketed"):
+                    print(f"   WARNING: not bracketed: no failing batch within {res.get('step')} above it "
+                          f"(smallest failing above: {res.get('smallest_failing_batch')}); the limit may be higher. "
+                          f"Raise --max_probes.")
                 show(res["at_max"])
             name = "sweep_" + name
         else:

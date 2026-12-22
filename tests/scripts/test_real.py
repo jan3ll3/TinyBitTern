@@ -4,6 +4,8 @@
   python test_real.py --skip_compare  # without the multi-seed real-vs-simulated comparison (about 1 minute)
   python test_real.py --bench         # only: time per step and process peak per token, real vs simulated (CPU)
 
+Sections 7 and 8 read data_ts8k from the repository root (docs/datasets.md; --data to point elsewhere).
+
 Sections
   1  no float copy of a ternary matrix is alive between steps; stored bytes per ternary weight
   2  the real path's gradients against plain autograd on a float mirror of the same weights
@@ -34,8 +36,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, ROOT)
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repository root
+sys.path.insert(0, ROOT)                                                                # tbt, train.py, train_real.py
 from tbt.lowbit_opt import LowBitAdamW  # noqa: E402
 from tbt.model import Config, TernaryLM  # noqa: E402
 from tbt.quant import BitLinear, act_quant, apply_hadamard, ternary_quant  # noqa: E402
@@ -205,7 +207,7 @@ def run_workers(cmds, jobs):
     """Run command lines in parallel, return the parsed RESULT line of each, in order."""
     out, running, todo = [None] * len(cmds), [], list(enumerate(cmds))
     # CPU runs hide the GPU from the worker altogether (the profiler would otherwise try to attach to it)
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES="") if dev == "cpu" else None
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1") if dev == "cpu" else None   # an empty value is not enough everywhere
     while todo or running:
         while todo and len(running) < jobs:
             i, cmd = todo.pop(0)
@@ -242,7 +244,7 @@ def bench():
     print("              blocks stay committed, so this is an upper bound that also counts memory already free")
     print("  s/step      median of 3 steps after one discarded")
     for shape, vocab in (("full", 8192), ("full", 50304), ("proxy", 8192)):
-        cmds = [[PY, __file__, "--device", dev, "--bench_worker", f"{path},{shape},{vocab},{bt}"]
+        cmds = [[PY, os.path.abspath(__file__), "--device", dev, "--bench_worker", f"{path},{shape},{vocab},{bt}"]
                 for path in ("sim", "real2", "real1") for bt in sizes]
         rows = run_workers(cmds, 1)                     # one at a time: these are timings
         ta, tb = rows[0]["tokens"], rows[1]["tokens"]
@@ -383,7 +385,8 @@ print(f"   simulated path, between steps: {len(found)} float tensors of ternary-
 assert len(found) == 3 * n_mats and all(f[1] == "float32" for f in found)
 del sim, found
 
-tr = make(cfg, clip_patience=3, clip_margin=10.0)        # margin 10: goes to one pass after 3 steps, whatever the norm
+tr = make(cfg, clip_patience=3, clip_margin=10.0,         # margin 10: goes to one pass after 3 steps, whatever the norm
+          one_pass_clip=False)                            # the schedule's two-pass steps, not the one-pass exact clip
 allowed = [tr.emb.w]
 assert all(e.module.weight is None for e in tr.layers), "a float latent survived conversion"
 assert float_tensor_scan(min_numel, allowed) == [], "float copy alive right after conversion"
@@ -422,7 +425,8 @@ calls = {}
 
 def spy(name, st):
     orig = st.step
-    st.step = lambda g, lr, wd=0.0, consume_grad=False: (calls.__setitem__(name, (lr, wd)), orig(g, lr, wd, consume_grad=consume_grad))[1]
+    st.step = lambda g, lr, wd=0.0, consume_grad=False, **kw: (calls.__setitem__(name, (lr, wd)),
+                                                                orig(g, lr, wd, consume_grad=consume_grad, **kw))[1]
 
 
 for e in tr.layers:
@@ -481,7 +485,16 @@ class CleanBitLinear(BitLinear):
         wq, ws = ternary_quant(wf)
         wf = (wq * ws).detach() + (wf - wf.detach())
         b = None if self.bias is None else self.bias.to(dtype)
-        return F.linear(xf.to(dtype), wf.to(dtype), b)
+        y = F.linear(xf.to(dtype), wf.to(dtype), b)
+        if self.act_bits <= 8 and xq.is_cuda:
+            import tbt.lean as lean_mod
+            if lean_mod._CFG["int_mm"] and lean_mod._TK.available(xq.device):
+                # the trainer's integer matmul (tbt/tern_kernels.py): exact integer sum, one fp32 scaling, + bias
+                exact = (xq.double() @ wq.double().t()).float() * (xs * ws)
+                if self.bias is not None:
+                    exact = exact + self.bias.float()
+                y = exact.to(y.dtype).detach() + (y - y.detach())
+        return y
 
 
 def float_mirror(tr):
@@ -659,7 +672,7 @@ print("   schedule alone: two passes -> one after 4 calm steps -> back to two at
       "(recorded as missed) -> one again after 8 calm steps: ok")
 
 c = tiny_cfg()
-tr = make(c, 5, clip_patience=5, clip_margin=0.8, grad_clip=1.0)
+tr = make(c, 5, clip_patience=5, clip_margin=0.8, grad_clip=1.0, one_pass_clip=False)   # the schedule's two passes
 log, forced = [], None
 for i in range(400):
     if forced is None and tr.clip.state == "one" and len(log) >= 3 and all(r[1] == 1 for r in log[-3:]):
@@ -829,6 +842,12 @@ if not args.skip_cli:
 # ----------------------------------------------------------------------------------------------
 if not args.skip_compare:
     c = COMPARE
+    # the comparison model's vocabulary is fixed (data_ts8k's); another tokenizer's ids would index past its embedding
+    with open(os.path.join(args.data, "meta.json")) as f:
+        data_vocab = json.load(f)["vocab_size"]
+    if data_vocab != c["vocab"]:
+        raise SystemExit(f"section 8 needs a dataset with a {c['vocab']}-token vocabulary (data_ts8k, docs/datasets.md); "
+                         f"{args.data} has {data_vocab}. Point --data at data_ts8k, or pass --skip_compare.")
     arms = ["real", "sim", "sim_e4", "sim_b"]
     seeds = [1337 + i for i in range(args.seeds)]
     section(f"8. real path against the simulated candidate: {len(seeds)} seeds x {len(arms)} arms x {args.steps} steps")
@@ -839,7 +858,7 @@ if not args.skip_compare:
     print("   sim_e4  sim, with the embedding's moments on the same 4-bit quantizers (its weights fp32)")
     print("   sim_b   sim again with the same initial weights and data order but other rounding noise (how far rounding noise alone moves a run)")
     print("   A seed fixes the initial weights and the data order in every arm.")
-    cmds = [[PY, __file__, "--worker", arm, "--worker_seed", str(sd), "--steps", str(args.steps), "--threads", str(args.threads),
+    cmds = [[PY, os.path.abspath(__file__), "--worker", arm, "--worker_seed", str(sd), "--steps", str(args.steps), "--threads", str(args.threads),
              "--data", args.data] for arm in arms for sd in seeds]
     res = run_workers(cmds, args.jobs)
     by = {arm: [r for r in res if r["arm"] == arm] for arm in arms}

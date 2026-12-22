@@ -11,9 +11,50 @@ Common conditions unless stated: one NVIDIA GeForce RTX 5060 Ti (16 GB, about 14
 Windows 11, Python 3.14.2, PyTorch 2.11.0+cu128, triton-windows 3.9.0; bf16 autocast; gradient clip 1.0.
 W1.58 = ternary weights, A4/A8 = 4-/8-bit per-token activations. Losses are validation cross-entropy in nats.
 
-## 1. Training memory and throughput (measured, end of 2026-12-05)
+## 1. Training memory and throughput (measured)
 
-Measured on the code in this release (`tbt/` as shipped), raw files in
+### 0.1.2 against the references, 2026-12-21
+
+The commands of the 0.1.1 tables below, run again with 0.1.2's code (`061e931`): `benchmarks/stepprof.py`, one fresh
+process per row, 20 warm-up and 15 timed steps, the GPU quiet before each, GPT-2 vocabulary and TinyStories tokens
+(`data_ts`), context 512; batch 32 at 53M (`--shape full`), 8 at 490M (`--dims 1280,20,20,3840`) and 1.09B (`--dims
+1664,28,26,4992`). `--recompute` rows set `TBT_LEAN_RECOMPUTE=1`. The 490M references first exceeded a 110-s limit
+while compiling into an empty cache and were run again. The 8-bit Adam reference was not run: it needs
+`bitsandbytes`, which this environment does not have; its figures are 0.1.1's, from the 2026-12-09 section below.
+Raw files: [`benchmarks/results/2026-12-21-0.1.2-speed-memory/`](../benchmarks/results/2026-12-21-0.1.2-speed-memory/).
+
+| Model | Path | Tokens/s | Steady peak allocated / reserved | Cold start allocated | 0.1.1: tokens/s, allocated / reserved |
+|---|---|---|---|---|---|
+| 53M, 16,384 tokens | Reference: fp32 Adam (`default`) | 89.0k | 8.12 / 9.32 GiB | 8.12 GiB | 88.1k, 8.12 / 10.87 GiB |
+| | Reference: fp32 Adam, chunked head (`default_chunked`) | 92.4k | 3.84 / 4.33 GiB | 4.09 GiB | 3.84 GiB allocated |
+| | TinyBitTern (`real_lagged`) | 89.8k | 1.10 / 2.13 GiB | 1.93 GiB | 84.2k, 2.50 / 3.45 GiB |
+| | TinyBitTern with block recompute | 83.0k | **0.86** / 1.93 GiB | 1.69 GiB | 65.7k, 0.92 / 2.20 GiB |
+| | Reference: 8-bit Adam, chunked head, checkpointing, step inside backward (0.1.1, 2026-12-09) | | | | 68.9k, 1.14 / 2.03 GiB |
+| 490M, 4,096 tokens | Reference: fp32 Adam | 10.4k | 11.94 / 12.81 GiB | 12.32 GiB | 10.3k, 11.94 / 12.81 GiB |
+| | Reference: fp32 Adam, chunked head | 10.3k | 11.23 / 11.95 GiB | 11.23 GiB | 11.26 GiB allocated |
+| | TinyBitTern | 12.6k | 2.37 / 3.37 GiB | 2.89 GiB | 10.5k, 4.71 / 6.39 GiB |
+| | TinyBitTern with block recompute | 10.9k | **1.88** / 3.00 GiB | 2.41 GiB | 7.9k, 2.05 / 3.69 GiB |
+| | Reference: 8-bit Adam, as above (0.1.1) | | | | 7.6k, 3.83 / 4.76 GiB |
+| 1.09B, 4,096 tokens | TinyBitTern | 5.8k | 4.36 / 5.56 GiB | 5.05 GiB | 4.8k, 8.57 / 10.54 GiB |
+| | TinyBitTern with block recompute | 5.1k | **3.51** / 5.02 GiB | 4.64 GiB | 3.7k, 3.74 / 5.68 GiB |
+| | Reference: 8-bit Adam, as above (0.1.1) | | | | 3.5k, 7.73 / 8.37 GiB |
+
+* **The packed path halved its steady peak** at every size without recomputation (2.50 → 1.10, 4.71 → 2.37,
+  8.57 → 4.36 GiB allocated), mostly from the rebuild of attention and FFN intermediates from their 4-bit codes, and
+  got faster (7% at 53M, 20–21% at 490M and 1.09B) from the integer forward and the fused kernels ([performance](performance.md)).
+* **Against fp32 Adam it is level at 53M and 1.21× faster at 490M**, and 3% slower than the chunked-head reference at
+  53M. It allocates 7.3× and 5.0× less than fp32 Adam, and 3.5× and 4.7× less than the chunked-head reference.
+* **Against the 8-bit Adam reference** (0.1.1's figures; not the same session) it allocates less at every size
+  without recomputation: 3% less at 53M, 1.62× and 1.77× less at 490M and 1.09B, though at 53M it reserves 5% more
+  (2.13 against 2.03 GiB). With recomputation it allocates 1.33×, 2.04× and 2.20× less and reserves 1.05×, 1.59× and
+  1.67× less.
+* **Recomputation now costs 8–13% of the packed path's speed** (19–22% in 0.1.1) and saves 0.25–0.84 GiB.
+* The fp32 references allocated what they allocated with 0.1.1's code (within 0.03 GiB); their reserved memory at 53M
+  differs (9.32 against 10.87 GiB). One run per row; speeds of single runs vary by a few percent.
+
+### 0.1.1, end of 2026-12-05
+
+Measured on 0.1.1's code (`tbt/` as shipped then), raw files in
 [`benchmarks/results/2026-12-05-final/`](../benchmarks/results/2026-12-05-final/). One fresh process per row, 15
 timed steps after warm-up on warm compile caches, no repeats; reference and packed rows were run in the same batch.
 
@@ -292,6 +333,60 @@ one run at a time on the same card. fp32 state: `train.py` (fp32 latent weights 
 
 Commands, logs and outputs: `benchmarks/results/2026-12-09-audit/` (`train_6.8M_fp32_s*.jsonl`,
 `train_real_6.8M_exact*.jsonl`, `followup_gpu_outputs.txt`).
+
+### 0.1.2's options on the 6.8M model, 2026-12-21
+
+The recipe of the two sections above (2,000 steps of 64 × 256 tokens, TinyStories with an 8k vocabulary, peak
+learning rate 3e-3, `train_real.py --fast` with the default exact clip), on this release's code, seeds 1337 to 1339,
+one run at a time. Each run went in segments of about a minute (`--stop_after`, then `--resume` from the last
+checkpoint). Differences are paired by seed: the same initial weights and the same sequences in the same order.
+Accumulation runs draw 4 micro-batches of 16 sequences, the same 64 sequences as one batch of 64. Validation loss in
+nats at step 2,000, on the same 40 × 64 validation sequences for every run (see the last bullet for the accumulation
+runs' own logs):
+
+| Run | Mean of 3 seeds | Against the default (standard error) | Peak allocated | Tokens/s (median) |
+|---|---|---|---|---|
+| Default (d256 × 8, batch 64) | **1.934** | | 913 MiB | 346k |
+| `--batch 16 --accum 4`, 32-bit sums | 1.934 | +0.000 (0.005) | 386 MiB | 144k |
+| the same, 16-bit sums | 1.930 | −0.004 (0.005) | 386 MiB | 142k |
+| the same, 8-bit sums | 1.933 | −0.001 (0.004) | 386 MiB | 142k |
+| the same, 4-bit sums | 1.951 | +0.018 (0.008) | 386 MiB | 143k |
+| Looped core: blocks 2–5 run twice (8 blocks of weights, 12 passes) | 1.929 | −0.005 (0.014) | 1,059 MiB | 216k |
+| 12 plain blocks (the looped model's depth, 1.5× its block weights) | 1.919 | −0.015 (0.016) | 1,066 MiB | 247k |
+| Grouped-query attention, 2 key/value heads (`--n_kv_heads 2`) | 1.945 | +0.011 (0.019) | 912 MiB | 358k |
+| Sliding window of 64 tokens, blocks 0 and 7 global | 1.931 | −0.003 (0.010) | 913 MiB | 352k |
+| Control: the default with the exact clip on every step (`--clip_passes two`) | 1.927 | −0.007 (0.010) | 937 MiB | 222k |
+
+* **The default matches 0.1.1.** Its mean is 0.005 nats from 0.1.1's three runs of the same recipe (standard error
+  0.009; 1.926, 1.960, 1.916 against 1.934, 1.939, 1.914). It peaked at 913 MiB against 0.1.1's 1,380 MiB, because
+  the rebuild from codes is on by default in 0.1.2, and ran at 346k to 353k tokens/s at the end against 0.1.1's 296k.
+* **Accumulation trains as one batch of the same sequences**, at 32, 16 and 8 bits (+0.000, −0.004 and −0.001).
+  Against the 32-bit sums, 16- and 8-bit sums differ by −0.005 (standard error 0.005) and −0.001 (0.002); 4-bit sums
+  are 0.017 behind them (0.009). At this size accumulation is 2.4× slower; it is for updates that do not fit as one
+  batch.
+* **The accumulation runs' own logs read 0.016–0.021 higher, because they were scored on other sequences.**
+  `train_real.py` (and `train.py`) drew `--eval_iters` validation batches of `--batch` sequences, so with `--batch 16
+  --accum 4` a run was scored on 40 × 16 sequences, the first quarter of the 40 × 64 a run of batch 64 is scored on,
+  and that quarter is harder: every final checkpoint here, of either kind, scores 0.016–0.021 higher on it
+  (`val_rescored.json`, `val_rescore.py`). The table gives the accumulation runs' final checkpoints re-scored on the
+  40 × 64 set. Both scripts now draw validation batches of the update's size (`--batch` × `--accum`) and evaluate
+  them `--batch` at a time (`tests/test_training_smoke.py`). Before the cause was found, two other explanations were
+  ruled out: a one-step check from the same weights and sequences found the two gradients within 0.3% of each other
+  (`accum_one_step_check.txt`), and the exact clip on every step, which accumulation always uses, trains as the
+  default does (the control row).
+* **The looped core is level with the plain 8-block model and 0.010 behind 12 plain blocks** (standard error 0.002,
+  behind in every seed). It costs a 12-block model's compute and activation memory (216k tokens/s, 1,059 MiB) with
+  an 8-block model's weights and optimizer state.
+* **Grouped-query attention and the window** are within the seed-to-seed noise of the default (standard errors 0.019
+  and 0.010) at 256 tokens. These runs show that the options train; they do not test long context, which is what the
+  options are for.
+* Not in these runs: the byte-level H-Net (no matched baseline), block recomputation, models above 6.8M, and any run
+  longer than 2,000 steps.
+
+Logs, the arguments of every run, the scripts that ran and summarised them, and the one-step check:
+`benchmarks/results/2026-12-21-0.1.2-quality/` (`run_quality.py`, `report.py`, `report.txt`, `progress.txt`).
+Same machine and software as above, code of `061e931` (one baseline at `c721a6f`, which differs only in
+documentation).
 
 ### Feasibility above 1B (preliminary)
 

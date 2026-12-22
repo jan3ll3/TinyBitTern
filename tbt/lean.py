@@ -16,12 +16,19 @@ matmul, and for the loss a tokens x vocabulary fp32 matrix. The functions here k
                    reaches it, so the per-layer values above exist for one block at a time.
 
 The arithmetic is the training path of `BitLinear` / `TernaryLM`, in the same dtypes and the same order.
-Nothing here is lossy.
+Nothing here is lossy. (One exception, by choice: a weight gradient that lean_forward's `weight_grad_sink` adds
+inside the matmul kernel is summed from the fp32 products, not from the bf16-rounded output of the GEMM autograd
+runs; it is the more precise of the two, but not the same bits.)
 
 Weight gradient. `lean_bitlinear` takes the ternary codes and the layer scale as inputs, so they can come
 from a float latent today and from packed codes later. The weight gradient goes to exactly one place:
-  on_weight_grad(grad)   if a callback is given: it receives the [out, in] fp32 gradient, returns nothing,
-                         and autograd gets no weight gradient (the tensor is freed when the callback returns);
+  on_weight_grad(grad)   if a callback is given: it receives the [out, in] gradient in the dtype the matmul ran in
+                         (bf16 under bf16 autocast, else fp32; None if the callback carries a `dw_sink` that already
+                         took it, see lean_forward's weight_grad_sink), returns nothing, and autograd gets no weight
+                         gradient (the tensor is freed when the callback returns). Not widened to fp32 here: that
+                         copy (4 bytes per weight written, then read again by the consumer) is what a packed
+                         optimizer step that reads bf16 directly avoids (tbt/packed_opt.py, G1 of the low-bit plan);
+                         widening bf16 to fp32 is exact, so a consumer that wants fp32 loses nothing by doing it;
   latent.grad            otherwise, if the float latent is passed (straight-through, as in BitLinear);
   nowhere                otherwise (the GEMM is skipped).
 
@@ -43,7 +50,10 @@ import torch
 import torch.nn.functional as F
 from torch.autograd.function import once_differentiable
 
-from .model import TernaryLM, _apply_rope
+from . import fused_kernels as _FK
+from . import int_backward as _IB
+from . import tern_kernels as _TK
+from .model import TernaryLM, _apply_rope, attend
 from .quant import EPS as QUANT_EPS
 from .quant import BitLinear, act_quant, apply_hadamard, ste, ternary_quant
 
@@ -73,20 +83,133 @@ def _env_on(name):
 #            good, with a warning. "always": every call is compared (diagnosis; about twice the time).
 #            "off": never. TBT_LEAN_VERIFY sets it from the environment.
 
+# ffn_unsplit  hand the down layer the unsplit gate_up output (G4 of the low-bit plan; see _gate_up). Off by default:
+#             it saves autograd's SplitBackward concatenation (2.5 GB per backward pass at 490M), but the compiled
+#             backward then returns one [tokens, 2 x ffn] gradient, and inductor does not fuse the two halves' stores
+#             into the norm-backward reduction as it does for two separate outputs: it writes an fp32 dx and makes a
+#             second pass. Measured at 490M (RTX 5060 Ti, one down layer, 4,096 tokens): backward 2.50 ms split
+#             (SplitBackward included) against 2.8-3.2 ms unsplit (cat, a written-into buffer, or a pointwise cat all
+#             alike), and the whole step 20 ms slower. Worth switching on with a hand-written norm-backward kernel
+#             (K2) that stores both halves itself. TBT_LEAN_FFN_UNSPLIT=1 sets it from the environment.
 _CFG = {"fast": _env_on("TBT_LEAN_FAST"), "recompute": _env_on("TBT_LEAN_RECOMPUTE"),
+        "int_mm": os.environ.get("TBT_LEAN_INT_MM", "1").strip().lower() not in ("0", "false", "no", "off"),
+        "attn": os.environ.get("TBT_LEAN_ATTN", "default").strip().lower() or "default",
+        "fused_prep": os.environ.get("TBT_LEAN_FUSED_PREP", "1").strip().lower() not in ("0", "false", "no", "off"),
+        "grad_mm": os.environ.get("TBT_LEAN_GRAD_MM", "bf16").strip().lower() or "bf16",
+        "fused_ffn_bwd": os.environ.get("TBT_LEAN_FUSED_FFN_BWD", "1").strip().lower() not in ("0", "false", "no",
+                                                                                              "off"),
+        "rebuild": None,                                 # set below from TBT_LEAN_REBUILD (see rebuild_sites)
+        "rebuild_blocks": None,
+        "ffn_unsplit": _env_on("TBT_LEAN_FFN_UNSPLIT"),
         "backend": os.environ.get("TBT_LEAN_BACKEND", "inductor"),
         "verify": os.environ.get("TBT_LEAN_VERIFY", "first").strip().lower() or "first"}
 assert _CFG["verify"] in ("first", "always", "off"), "TBT_LEAN_VERIFY must be first, always or off"
+
+REBUILD_SITES = ("attention", "resid", "ffn")
+_SITE_ALIASES = {"attention": "attention", "attn": "attention", "qkv": "attention", "resid": "resid",
+                 "residual": "resid", "ffn": "ffn", "gate_up": "ffn"}
+
+
+def rebuild_sites(spec):
+    """A rebuild policy -> the frozenset of sites rebuilt in backward instead of kept (see _block_forward):
+      attention  q, k, v (the qkv output), and the attention forward replayed for its backward
+      resid      the fp32 mid-block residual x + o(y)
+      ffn        gate and up (the gate_up output)
+    spec: True / "full" / "on" / "1" / "all" (every site), False / "none" / "off" / "0", or site names joined by
+    commas ("ffn,resid"). Each site keeps its own record and rebuilds the same bits; they are independent."""
+    if spec is None or spec is True:
+        return frozenset(REBUILD_SITES)
+    if spec is False:
+        return frozenset()
+    if isinstance(spec, str):
+        v = spec.strip().lower()
+        if v in ("1", "true", "on", "yes", "full", "all"):
+            return frozenset(REBUILD_SITES)
+        if v in ("0", "false", "off", "no", "none", ""):
+            return frozenset()
+        spec = [x for x in v.replace("+", ",").split(",") if x.strip()]
+    out = set()
+    for x in spec:
+        k = _SITE_ALIASES.get(str(x).strip().lower())
+        if k is None:
+            raise ValueError(f"unknown rebuild site {x!r}: use {', '.join(REBUILD_SITES)}, full or none")
+        out.add(k)
+    return frozenset(out)
+
+
+def rebuild_block_set(spec):
+    """None / "all" (every block) or block indices: an iterable, or a string like "0-9,15" (physical indices)."""
+    if spec is None or (isinstance(spec, str) and spec.strip().lower() in ("", "all")):
+        return None
+    if isinstance(spec, str):
+        out = set()
+        for part in spec.split(","):
+            part = part.strip()
+            if "-" in part:
+                a, b = part.split("-")
+                out.update(range(int(a), int(b) + 1))
+            elif part:
+                out.add(int(part))
+        return frozenset(out)
+    return frozenset(int(i) for i in spec)
+
+
+_CFG["rebuild"] = rebuild_sites(os.environ.get("TBT_LEAN_REBUILD", "full"))
+_CFG["rebuild_blocks"] = rebuild_block_set(os.environ.get("TBT_LEAN_REBUILD_BLOCKS"))
 _COMPILED, _FAILED, _SEEN, _CHECKS = {}, {}, {}, {}
 _TOL32, _TOL16 = 1e-3, 5e-2     # compiled against default on identical inputs: fp32, and through bf16 matmuls
 _FLIP_MAX = 2e-3                # fraction of 4-bit codes that may differ (values exactly on a rounding boundary)
 
 
-def configure(*, fast=None, recompute=None, backend=None, verify=None):
+def configure(*, fast=None, recompute=None, backend=None, verify=None, ffn_unsplit=None, int_mm=None, rebuild=None,
+              rebuild_blocks=False, attn=None, fused_prep=None, fused_ffn_bwd=None, grad_mm=None):
     """Set the module-level defaults; returns the settings in force. A call made while a graph from an
-    earlier forward is still alive does not change that graph: each function remembers its own setting."""
+    earlier forward is still alive does not change that graph: each function remembers its own setting.
+    int_mm  the training forward multiplies integer codes in the ternary kernel (tbt/tern_kernels.py) where it
+            applies (CUDA, act_bits <= 8, int8 codes, no float latent): default on; TBT_LEAN_INT_MM=0 turns it off.
+    rebuild with int_mm and fused inputs, the sites (rebuild_sites) whose activations are rebuilt bit for bit in
+            backward from codes the layers keep anyway, instead of being kept: q, k, v ("attention"), the fp32
+            mid-block residual ("resid"), gate and up ("ffn"). Default every site (TBT_LEAN_REBUILD=full); "none"
+            (or 0 / False) keeps them all; "ffn,resid" and so on choose.
+    rebuild_blocks  the blocks the policy applies to (rebuild_block_set: None = all, or indices); the others keep
+            everything. TBT_LEAN_REBUILD_BLOCKS.
+    attn    the causal attention kernel of the training forward (and of the attention rebuild's replay): "default"
+            (PyTorch's choice: the memory-efficient kernel on this build), "cudnn" (cuDNN attention: the same exact
+            softmax attention, 20% faster at 490M on an RTX 5060 Ti, other rounding), "efficient", "math".
+            Falls back to PyTorch's choice where the kernel does not run. TBT_LEAN_ATTN.
+    fused_prep  the integer forward's input preparation (layer input, inverse rms, norm, activation codes) as one
+            hand-written kernel per token (tbt/fused_kernels.py: one read of the input) instead of torch.compile's
+            code (three): 1.9-2.9x faster, checked against the plain arithmetic like a compiled function. Default
+            on; TBT_LEAN_FUSED_PREP=0 turns it off.
+    fused_ffn_bwd  the FFN down layer's backward after its matmuls (norm backward and relu(gate)^2 * up backward) as
+            one hand-written kernel per token (tbt/fused_kernels.relu2_norm_backward) that writes the gradient of
+            the unsplit gate_up output directly, so the down layer takes that output unsplit (as ffn_unsplit) and
+            autograd has no concatenation to do. Compiled fast path, CUDA, autocast, integer forward. Default on;
+            TBT_LEAN_FUSED_FFN_BWD=0 turns it off.
+    grad_mm EXPERIMENTAL, changes the arithmetic: the backward's matmuls on int8 gradient codes (tbt/int_backward.py):
+            "bf16" (default: the reference), "int8_dx" (dX = dY W from block-scaled int8 dY), "int8_dw" (dW from
+            int8 dY * s and the forward's activation codes), "int8" (both). Compiled fast path on CUDA, layers with
+            kept codes; elsewhere bf16. TBT_LEAN_GRAD_MM."""
+    if fused_prep is not None:
+        _CFG["fused_prep"] = bool(fused_prep)
+    if fused_ffn_bwd is not None:
+        _CFG["fused_ffn_bwd"] = bool(fused_ffn_bwd)
+    if grad_mm is not None:
+        assert grad_mm in GRAD_MM, f"grad_mm must be one of {GRAD_MM}"
+        _CFG["grad_mm"] = grad_mm
+    if attn is not None:
+        assert attn in _ATTN, f"attn must be one of {sorted(_ATTN)}"
+        _CFG["attn"] = attn
+    if rebuild is not None:
+        _CFG["rebuild"] = rebuild_sites(rebuild)
+    if rebuild_blocks is not False:
+        _CFG["rebuild_blocks"] = rebuild_block_set(rebuild_blocks)
+    if int_mm is not None:
+        _CFG["int_mm"] = bool(int_mm)
     if fast is not None:
         _CFG["fast"] = bool(fast)
+    if ffn_unsplit is not None:
+        _CFG["ffn_unsplit"] = bool(ffn_unsplit)
     if recompute is not None:
         _CFG["recompute"] = bool(recompute)
     if backend is not None:
@@ -173,7 +296,7 @@ def _check_layer_forward(out, ref, args):
     return max(worst, e), None
 
 
-def _fast(fn, *key, check=None, mutated=(), ref=None):
+def _fast(fn, *key, check=None, mutated=(), ref=None, impl=None):
     """A torch.compile'd copy of the pure function `fn` for this key (layer kind, widths, dtypes, options).
 
     Every key gets its own copy of the function's code object, and with it its own compile cache, so that
@@ -184,16 +307,21 @@ def _fast(fn, *key, check=None, mutated=(), ref=None):
               A disagreement switches this key to the plain function for good, and the plain result is returned.
     mutated   positions of arguments that `fn` writes into; they are compared too.
     ref       the plain function to compare with and to fall back to, when `fn` is not itself the default
-              arithmetic but a formulation of it written for the compiler (same signature)."""
-    key = (fn.__name__, _CFG["backend"]) + key
+              arithmetic but a formulation of it written for the compiler (same signature).
+    impl      a hand-written implementation of `fn` (same signature) to run instead of compiling it: checked and
+              guarded the same way."""
+    key = (fn.__name__, "impl" if impl is not None else _CFG["backend"]) + key
     plain = fn if ref is None else ref
     c = _COMPILED.get(key)
     if c is not None:
         return c
     if key in _FAILED:
         return plain
-    clone = types.FunctionType(fn.__code__.replace(), fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__)
-    compiled = torch.compile(clone, backend=_CFG["backend"])
+    if impl is not None:
+        compiled = impl
+    else:
+        clone = types.FunctionType(fn.__code__.replace(), fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__)
+        compiled = torch.compile(clone, backend=_CFG["backend"])
     seen = _SEEN.setdefault(key, set())
 
     def guarded(*args):
@@ -270,13 +398,17 @@ def unpack_nibbles(p: torch.Tensor, k: int) -> torch.Tensor:
 # RMSNorm pieces (arithmetic in fp32, exactly as tbt.quant.RMSNorm)
 # ----------------------------------------------------------------------------
 
-def _norm_forward(x, gain, eps):
+def _norm_forward(x, gain, eps, out_dtype=None):
+    """out_dtype: the dtype of the output (default x's). The final norm gives the head's matmul dtype (bf16 under
+    autocast) so that the head does not read the fp32 output and cast it chunk by chunk: the same bits, rounded
+    once here (K4)."""
     xf = x.float()
     r = torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
     n = (xf * r) * gain.float()
+    dt = x.dtype if out_dtype is None else out_dtype
     # No cast when it would be a no-op: a custom function whose forward returns the result of a no-op
     # .to() gets all-zero gradients under torch.compile (measured, PyTorch 2.11, aot_eager).
-    return (n if n.dtype == x.dtype else n.to(x.dtype)), r
+    return (n if n.dtype == dt else n.to(dt)), r
 
 
 def _norm_backward(dn, x, gain, r, need_x, need_gain, own):
@@ -302,6 +434,38 @@ def _norm_backward(dn, x, gain, r, need_x, need_gain, own):
 # One ternary layer
 # ----------------------------------------------------------------------------
 
+# relu2_gate whose square ran in fp32 although gate is not fp32: under CUDA autocast, where pow is on the fp32 list
+# (CPU autocast leaves it in bf16). The forward resolves "relu2_gate" to this (_relu2_pre), so that the backward,
+# which runs with autocast off, recomputes the layer input and the square in the dtype the forward used.
+_RELU2_F32 = "relu2_gate:fp32"
+
+
+def _autocast_squares_fp32(a):
+    """True if relu(a).square() runs in fp32 here although a is not fp32 (the caller's autocast upcasts pow). Asked on
+    an empty slice: no kernel runs."""
+    return (a.dtype != torch.float32 and torch.is_autocast_enabled(a.device.type)
+            and F.relu(a[..., :0]).square().dtype == torch.float32)
+
+
+def _relu2_pre(a):
+    return _RELU2_F32 if _autocast_squares_fp32(a) else "relu2_gate"
+
+
+def _mul_into(t, o):
+    """t * o, written into t (a fresh temporary of the caller's) when that has the out-of-place result's dtype and
+    shape: the same bits, one full-width temporary fewer."""
+    if torch.promote_types(t.dtype, o.dtype) == t.dtype and torch.broadcast_shapes(t.shape, o.shape) == t.shape:
+        return t.mul_(o)
+    return t * o
+
+
+def _gate_up(a, b):
+    """(gate, up): given as two tensors, or (b None) as the unsplit gate_up output [..., 2F], sliced here. Passing
+    the unsplit output lets backward return one gradient for it, so autograd has no SplitBackward to concatenate the
+    two halves (G4: 2.5 GB per pass at 490M); the halves are views, nothing is copied."""
+    return a.chunk(2, dim=-1) if b is None else (a, b)
+
+
 def _layer_input(pre, a, b):
     """The tensor BitLinear would receive, from what the function was given."""
     if pre is None:
@@ -309,12 +473,19 @@ def _layer_input(pre, a, b):
     if pre == "merge_heads":             # a: attention output [B, H, T, head_dim]
         bsz, h, t, hd = a.shape
         return a.transpose(1, 2).reshape(bsz, t, h * hd)
+    if pre in ("relu2_gate", _RELU2_F32):
+        a, b = _gate_up(a, b)
     if pre == "relu2_gate":              # a: gate, b: up
         return F.relu(a).square() * b
+    if pre == _RELU2_F32:                # the same bits as relu2_gate under the autocast that resolved to this
+        # a is not fp32 here, so .float() is a fresh copy: square and product in place, one fp32 tensor, not three
+        return _mul_into(F.relu(a).float().square_(), b)
     raise ValueError(pre)
 
 
 def _input_backward(pre, a, b, dx, need_a, need_b):
+    """The gradients for the layer's inputs (a, b) from dx, the gradient of the layer input. For the unsplit gate_up
+    output (b None): one gradient of a's shape, the two halves concatenated."""
     if dx is None:
         return None, None
     if pre is None:
@@ -322,9 +493,25 @@ def _input_backward(pre, a, b, dx, need_a, need_b):
     if pre == "merge_heads":
         bsz, h, t, hd = a.shape
         return dx.view(bsz, t, h, hd).transpose(1, 2), None
+    if b is None:                        # the unsplit gate_up output: one gradient, both halves side by side
+        gate, up = _gate_up(a, None)
+        if not need_a:
+            return None, None
+        dg, du = _input_backward(pre, gate, up, dx, True, True)
+        return torch.cat((dg, du), dim=-1), None
     rg = F.relu(a)
-    da = (dx * b) * (2 * rg) if need_a else None
-    db = dx * rg.square() if need_b else None
+    da = _mul_into(dx * b, 2 * rg) if need_a else None
+    if not need_b:
+        db = None
+    elif pre == _RELU2_F32:              # the exact fp32 square, then one rounding, as autograd under that autocast
+        db = rg.float().square_().mul_(dx)
+    else:
+        db = dx * rg.square()
+    # in the input dtypes here rather than by autograd afterwards (the same rounding; fused on the compiled path)
+    if da is not None and da.dtype != a.dtype:
+        da = da.to(a.dtype)
+    if db is not None and db.dtype != b.dtype:
+        db = db.to(b.dtype)
     return da, db
 
 
@@ -359,6 +546,21 @@ def ternary_from_codes(j, zm1):
     return (nz & ~neg).float() - (nz & neg).float()
 
 
+def _int_linear_ok(q, tern, latent, act_bits):
+    """True if the layer's matmul can run on integer codes in the ternary kernel: CUDA with Triton, activation
+    codes of at most 8 bits, an int8 weight (latent codes or ternary values) and no float latent (whose
+    straight-through arithmetic the bf16 matmul reproduces)."""
+    return (_CFG["int_mm"] and q is not None and latent is None and act_bits <= 8 and q.is_cuda
+            and tern.dtype == torch.int8 and _TK.available(q.device))
+
+
+@torch.compiler.disable
+def _tern_linear(q8, tern, s, wscale, zm1, bias, dtype):
+    """The layer output from integer codes: (q8 @ t^T) * s * wscale (+ bias), t decoded from tern in registers
+    (tbt/tern_kernels.py). Outside any compiled graph: the graph before it ends with the int8 codes and scales."""
+    return _TK.tern_matmul(q8, tern, s, wscale, zm1, None if bias is None else bias.float(), out_dtype=dtype)
+
+
 def _eff_weight(tern, wscale, latent, zm1=None):
     w = (tern.float() if zm1 is None else ternary_from_codes(tern, zm1)) * wscale
     return w if latent is None else ste(w, latent.float())
@@ -375,6 +577,8 @@ def _layer_forward(x, gain, bias, tern, wscale, latent, had, act_bits, eps, zm1=
     q = s = None
     if act_bits < 16:
         q, s = act_quant(nf, act_bits)
+        if _int_linear_ok(q, tern, latent, act_bits):
+            return _tern_linear(q.to(torch.int8), tern, s, wscale, zm1, bias, _out_dtype(n)), q, s, r
         nf = ste(q * s, nf) if latent is not None else q * s
     w = _eff_weight(tern, wscale, latent, zm1)
     y = F.linear(nf.to(dtype), w.to(dtype), None if bias is None else bias.to(dtype))
@@ -382,7 +586,9 @@ def _layer_forward(x, gain, bias, tern, wscale, latent, had, act_bits, eps, zm1=
 
 
 def _layer_backward(dy, x, gain, need_bias, tern, wscale, latent, had, codes, s, r, pack,
-                    need_x, need_gain, need_w, zm1=None):
+                    need_x, need_gain, need_w, zm1=None, dw_f32=True):
+    """dw_f32: widen the weight gradient to fp32 (for the float latent's .grad); False leaves it in the matmul dtype
+    for an on_weight_grad callback (see the module docstring)."""
     cd = dy.dtype                        # dtype the matmul ran in (bf16 under autocast)
     nin = x.shape[-1]
     dy2 = dy.reshape(-1, dy.shape[-1])
@@ -399,7 +605,9 @@ def _layer_backward(dy, x, gain, need_bias, tern, wscale, latent, had, codes, s,
                 b = had.shape[0]
                 xin = (xin.to(cd).reshape(*xin.shape[:-1], nin // b, b) @ had.to(cd)).reshape(x.shape)
             xin = xin.float().to(cd)
-        dw = dy2.t().mm(xin.reshape(-1, nin)).float()        # straight-through: this is the latent's gradient
+        dw = dy2.t().mm(xin.reshape(-1, nin))                # straight-through: this is the latent's gradient
+        if dw_f32:
+            dw = dw.float()
         del xin
 
     if not (need_x or need_gain):
@@ -480,18 +688,119 @@ def _fast_layer_core(x, gain, bias, tern, wscale, arith, had, r, qmax, eps, act_
 
 
 def _core_layer_backward(dy, a, b, gain, tern, wscale, arith, had, codes, s, r, pre, pack,
-                         need_bias, need_a, need_b, need_gain, need_w, zm1=None):
+                         need_bias, need_a, need_b, need_gain, need_w, dw_f32=True, zm1=None):
     """Everything _LeanLayerFn.backward computes, as one pure function. The weight gradient is returned,
     not handed to the callback: the callback stays outside the compiled code."""
     x = _layer_input(pre, a, b)
     dx, dgain, dbias, dw = _layer_backward(dy, x, gain, need_bias, tern, wscale, arith, had, codes, s, r, pack,
-                                           need_a or need_b, need_gain, need_w, zm1)
+                                           need_a or need_b, need_gain, need_w, zm1, dw_f32)
     da, db = _input_backward(pre, a, b, dx, need_a, need_b)
     return da, db, dgain, dbias, dw
 
 
-def _layer_key(pre, a, tern, opts_rest):
-    return (pre, str(a.dtype), a.dim(), tuple(tern.shape)) + opts_rest
+def _core_layer_matmuls(dy, tern, wscale, codes, s, pack, nin, need_w, dw_f32, zm1=None, need_x=True):
+    """The two matmuls of _layer_backward for a layer with kept codes, no Hadamard and no float latent:
+    gm = dy @ W (in dy's dtype; None without need_x) and, if need_w, dw = dy^T @ (codes * s). The same operations
+    as there."""
+    cd = dy.dtype
+    dy2 = dy.reshape(-1, dy.shape[-1])
+    dw = None
+    if need_w:
+        q = unpack_nibbles(codes, nin) if pack else codes
+        xin = (q.float() * s).to(cd)
+        dw = dy2.t().mm(xin.reshape(-1, nin))
+        if dw_f32:
+            dw = dw.float()
+    gm = dy2.mm(_eff_weight(tern, wscale, None, zm1).to(cd)) if need_x else None
+    return gm, dw
+
+
+def _fused_down_backward(dy, a, b, gain, tern, wscale, arith, had, codes, s, r, pre, pack,
+                         need_bias, need_a, need_b, need_gain, need_w, dw_f32=True, zm1=None):
+    """_core_layer_backward for the FFN down layer on the unsplit gate_up output a (b None, pre relu2_gate:fp32):
+    the matmuls compiled (_core_layer_matmuls), the rest in tbt/fused_kernels.relu2_norm_backward, which writes the
+    gradient of a in one piece. Same signature and outputs as _core_layer_backward."""
+    nin = gain.shape[0]
+    extra = () if zm1 is None else ("from_codes", str(tern.dtype))
+    mm = _fast(_core_layer_matmuls, "down", str(dy.dtype), tuple(tern.shape), pack, need_w, dw_f32, *extra)
+    gm, dw = mm(dy, tern, wscale, codes, s, pack, nin, need_w, dw_f32) if zm1 is None else \
+        mm(dy, tern, wscale, codes, s, pack, nin, need_w, dw_f32, zm1)
+    dbias = dy.reshape(-1, dy.shape[-1]).sum(0).float() if need_bias else None
+    da = dgain = None
+    if need_a or need_gain:
+        da, dgain = _FK.relu2_norm_backward(gm.reshape(*a.shape[:-1], nin), a, r, gain, need_gain)
+        if not need_a:
+            da = None
+    return da, None, dgain, dbias, dw
+
+
+GRAD_MM = ("bf16", "int8_dx", "int8_dw", "int8")
+
+
+def _core_layer_post(gm, a, b, gain, r, pre, need_a, need_b, need_gain):
+    """_layer_backward after its dX matmul (no Hadamard), and _input_backward: the norm backward from gm = dy @ W,
+    then the gradients of the layer's inputs. The same operations as there."""
+    x = _layer_input(pre, a, b)
+    dn = gm.reshape(x.shape).float()
+    dx, dgain = _norm_backward(dn, x, gain, r, need_a or need_b, need_gain, own=True)
+    da, db = _input_backward(pre, a, b, dx, need_a, need_b)
+    return da, db, dgain
+
+
+def _int_grad_ok(dy, a, b, tern, arith, had, codes, pre):
+    """The int8 backward (grad_mm) covers this layer: CUDA, kept codes, no Hadamard, no float latent, latent codes
+    (zm1) or an int8 ternary weight, shapes the kernels take."""
+    if _CFG["grad_mm"] == "bf16" or codes is None or arith is not None or had is not None:
+        return False
+    if not (dy.is_cuda and _IB.available(dy.device) and tern.dtype == torch.int8):
+        return False
+    o, i = tern.shape
+    return _IB.supported(dy.numel() // dy.shape[-1], o, i)
+
+
+def _int_layer_backward(dy, a, b, gain, tern, wscale, arith, had, codes, s, r, pre, pack,
+                        need_bias, need_a, need_b, need_gain, need_w, dw_f32=True, zm1=None):
+    """_core_layer_backward with the matmuls _CFG["grad_mm"] names on int8 gradient codes (tbt/int_backward.py),
+    the others as compiled bf16 (_core_layer_matmuls); then the norm and input backward (the fused FFN kernel for
+    the down layer's unsplit input, else _core_layer_post compiled). Same signature and outputs."""
+    mode = _CFG["grad_mm"]
+    nin = gain.shape[0]
+    need_x = need_a or need_b or need_gain
+    int_x, int_w = need_x and mode in ("int8_dx", "int8"), need_w and mode in ("int8_dw", "int8")
+    gm = dw = None
+    dw_dtype = torch.float32 if dw_f32 else dy.dtype
+    if int_x or int_w:
+        tern_t = None
+        if int_x:
+            tern_t = (_TK.decode_ternary_t(tern, zm1.reshape(())) if zm1 is not None    # decoded and transposed in
+                      else tern.t().contiguous())                                       # one pass: the same bytes
+        gm, dw = _IB.layer_grads(dy, codes, s, pack, nin, tern_t, wscale, int_x, int_w, dw_dtype)
+    if (need_x and not int_x) or (need_w and not int_w):
+        extra = () if zm1 is None else ("from_codes", str(tern.dtype))
+        bx, bw = need_x and not int_x, need_w and not int_w
+        mm = _fast(_core_layer_matmuls, "split", str(dy.dtype), tuple(tern.shape), pack, bw, dw_f32, bx, *extra)
+        g2, w2 = (mm(dy, tern, wscale, codes, s, pack, nin, bw, dw_f32, None, bx) if zm1 is None
+                  else mm(dy, tern, wscale, codes, s, pack, nin, bw, dw_f32, zm1, bx))
+        gm, dw = (g2 if bx else gm), (w2 if bw else dw)
+    dbias = dy.reshape(-1, dy.shape[-1]).sum(0).float() if need_bias else None
+    da = db = dgain = None
+    if need_x:
+        if _fused_down_ok(a, b, tern, arith, had, codes, pre):
+            da, dgain = _FK.relu2_norm_backward(gm.reshape(*a.shape[:-1], nin), a, r, gain, need_gain)
+            da = da if need_a else None
+        else:
+            post = _fast(_core_layer_post, pre, str(a.dtype), a.dim(), nin, b is None, need_a, need_b, need_gain)
+            da, db, dgain = post(gm, a, b, gain, r, pre, need_a, need_b, need_gain)
+    return da, db, dgain, dbias, dw
+
+
+def _fused_down_ok(a, b, tern, arith, had, codes, pre):
+    return (_CFG["fused_ffn_bwd"] and pre == _RELU2_F32 and b is None and arith is None and had is None
+            and codes is not None and a.is_cuda and _FK.available(a.device) and a.dtype != torch.float32)
+
+
+def _layer_key(pre, a, tern, opts_rest, b=None):
+    return (pre, str(a.dtype), a.dim(), tuple(tern.shape), pre in ("relu2_gate", _RELU2_F32) and b is None) + opts_rest
 
 
 _QMAX = {}
@@ -502,6 +811,8 @@ def _fast_input(pre, a, b):
     product to bf16 one after the other; the compiler would keep both in fp32. A product of two bf16 values is exact
     in fp32, so rounding it with _round_bf16 gives the eager bits. (Under autocast, square() runs in fp32 and the
     product is fp32 in eager too; the compiler then gives the same bits from _layer_input as it is.)"""
+    if pre == "relu2_gate":
+        a, b = _gate_up(a, b)
     if (pre == "relu2_gate" and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16
             and not torch.is_autocast_enabled(a.device.type)):
         sq = _round_bf16(F.relu(a).float().square())
@@ -518,6 +829,70 @@ def _fast_layer_core_in(a, b, gain, bias, tern, wscale, arith, had, qmax, eps, a
     r = torch.rsqrt(x.float().pow(2).mean(-1, keepdim=True) + eps)
     y, codes, s = _fast_layer_core(x, gain, bias, tern, wscale, arith, had, r, qmax, eps, act_bits, pack, zm1)
     return y, codes, s, r
+
+
+def _fast_layer_prep_in(a, b, gain, had, qmax, eps, act_bits, pack, pre):
+    """_fast_layer_core_in up to the activation codes, for the integer matmul (tbt/tern_kernels.py), which runs
+    after this compiled function on what it returns: int8 codes q8 [..., K], the kept codes (packed if `pack`),
+    the quantizer scale s and the inverse rms r. Nothing in fp32 or bf16 of width K leaves the function."""
+    x = _fast_input(pre, a, b)
+    r = torch.rsqrt(x.float().pow(2).mean(-1, keepdim=True) + eps)
+    return _prep_given_r(x, r, gain, had, qmax, act_bits, pack)
+
+
+def _prep_given_r(x, r, gain, had, qmax, act_bits, pack):
+    """_fast_layer_prep_in after the inverse rms."""
+    low = x.dtype != torch.float32
+    n = (x.float() * r) * gain.float()
+    if low:
+        n = _round_bf16(n)
+    if had is not None:
+        n = apply_hadamard(n.to(x.dtype) if low else n, had).float()
+    s = n.abs().amax(dim=-1, keepdim=True).clamp(min=QUANT_EPS) / qmax
+    q = (n / s).round().clamp(-(2 ** (act_bits - 1)), 2 ** (act_bits - 1) - 1)
+    q8 = q.to(torch.int8)
+    return q8, (_pack_float(q) if pack else q8), s, r
+
+
+def _fused_prep_ok(a, b, had, pre, pack):
+    """tbt/fused_kernels.norm_quant covers this layer input: CUDA, no Hadamard, the input kinds it reads, an even
+    width when packing, and relu2_gate only in its fp32 (autocast) form."""
+    if not (_CFG["fused_prep"] and had is None and a.is_cuda and _FK.available(a.device) and pre in _FK.MODES):
+        return False
+    if pre == "relu2_gate":
+        return False                     # bf16 products rounded step by step (_fast_input): not in the kernel
+    k = a.shape[1] * a.shape[3] if pre == "merge_heads" else (a.shape[-1] // 2 if pre and b is None else a.shape[-1])
+    return not (pack and k % 2)
+
+
+def _fused_prep(a, b, gain, had, qmax, eps, act_bits, pack, pre):
+    """_fast_layer_prep_in as one hand-written kernel per token (tbt/fused_kernels.py)."""
+    return _FK.norm_quant(a, b, gain, qmax, eps, act_bits, pack, pre)
+
+
+def _check_layer_prep(out, ref, args):
+    """Compiled _fast_layer_prep_in against itself uncompiled, with the bounds _check_layer_forward_in uses for the
+    compiled forward: (1) r to the fp32 bound; (2) scale and codes against the uncompiled arithmetic run from the
+    compiled r (scale to the fp32 bound, at most _FLIP_MAX of the codes one step apart: compiled division and fusion
+    can move a value that sits on a rounding boundary); (3) the same bound on the codes against the plain run."""
+    a, b, gain, had, qmax, eps, act_bits, pack, pre = args
+    worst, why = _check_floats(out[3:], ref[3:], ())
+    if why:
+        return worst, "inverse rms: " + why
+    given = ref if torch.equal(out[3], ref[3]) else _prep_given_r(_fast_input(pre, a, b), out[3], gain, had, qmax,
+                                                                     act_bits, pack)
+    for other, what in ((given, "the uncompiled arithmetic from the compiled inverse rms"), (ref, "the plain run")):
+        if other is given:
+            w2, why = _check_floats(out[2:3], other[2:3], ())
+            worst = max(worst, w2)
+            if why:
+                return worst, f"scale against {what}: {why}"
+        d = (out[0].int() - other[0].int()).abs()
+        flips, big = (d > 0).float().mean().item(), (d > 1).float().mean().item()
+        worst = max(worst, flips)
+        if flips > _FLIP_MAX or big > 1e-5:
+            return worst, f"{flips:.1e} of the activation codes differ from {what} ({big:.1e} by more than one step)"
+    return worst, None
 
 
 def _ref_layer_core_in(a, b, gain, bias, tern, wscale, arith, had, qmax, eps, act_bits, pack, pre, zm1=None):
@@ -538,8 +913,11 @@ def _layer_forward_given_r(x, gain, bias, tern, wscale, arith, had, r, act_bits,
     if act_bits < 16:
         q, s = act_quant(nf, act_bits)
         nf = ste(q * s, nf) if arith is not None else q * s
-    w = _eff_weight(tern, wscale, arith, zm1)
-    y = F.linear(nf.to(dtype), w.to(dtype), None if bias is None else bias.to(dtype))
+    if _int_linear_ok(q, tern, arith, act_bits):
+        y = _tern_linear(q.to(torch.int8), tern, s, wscale, zm1, bias, _out_dtype(n))
+    else:
+        w = _eff_weight(tern, wscale, arith, zm1)
+        y = F.linear(nf.to(dtype), w.to(dtype), None if bias is None else bias.to(dtype))
     codes = None
     if q is not None:
         codes = q.to(torch.int8)
@@ -580,6 +958,14 @@ def _check_layer_forward_in(out, ref, args):
     return worst, None
 
 
+def _out_dtype(a):
+    """The dtype the layer's matmul output has in _layer_forward: bf16 under autocast, else the input's."""
+    dev = a.device.type
+    if torch.is_autocast_enabled(dev):
+        return torch.get_autocast_dtype(dev)
+    return a.dtype
+
+
 def _fast_layer_forward(a, b, gain, bias, tern, wscale, arith, had, pre, act_bits, eps, pack, zm1=None):
     """The layer forward on the fast path: output, kept codes, quantizer scale, inverse rms.
     One compiled function, _fast_layer_core_in, forms the layer input (head merge, FFN product), the inverse rms
@@ -590,8 +976,16 @@ def _fast_layer_forward(a, b, gain, bias, tern, wscale, arith, had, pre, act_bit
     if qmax is None:
         qmax = _QMAX[(act_bits, a.device)] = torch.tensor(float(2 ** (min(act_bits, 16) - 1) - 1), device=a.device)
     extra = () if zm1 is None else ("from_codes", str(tern.dtype))
+    if arith is None and act_bits <= 8 and _CFG["int_mm"] and a.is_cuda and tern.dtype == torch.int8 \
+            and _TK.available(a.device):
+        # integer matmul: the compiled function ends at the int8 codes, the ternary kernel multiplies them
+        impl = _fused_prep if _fused_prep_ok(a, b, had, pre, pack) else None
+        prep = _fast(_fast_layer_prep_in, *_layer_key(pre, a, tern, (act_bits, pack, had is None, "int"), b),
+                     check=_check_layer_prep, impl=impl)
+        q8, codes, s, r = prep(a, b, gain, had, qmax, eps, act_bits, pack, pre)
+        return _tern_linear(q8, tern, s, wscale, zm1, bias, _out_dtype(a)), codes, s, r
     core = _fast(_fast_layer_core_in, *_layer_key(pre, a, tern, (act_bits, pack, bias is None, arith is None,
-                                                                 had is None) + extra),
+                                                                 had is None) + extra, b),
                  check=_check_layer_forward_in, ref=_ref_layer_core_in)
     args = (a, b, gain, bias, tern, wscale, arith, had, qmax, eps, act_bits, pack, pre)
     return core(*args) if zm1 is None else core(*args, zm1)
@@ -599,17 +993,119 @@ def _fast_layer_forward(a, b, gain, bias, tern, wscale, arith, had, pre, act_bit
 
 def _fast_layer_backward(dy, a, b, gain, tern, wscale, arith, had, codes, s, r, pre, pack, flags, zm1=None):
     """_core_layer_backward through torch.compile; the head merge and its inverse stay outside, as above."""
+    # Detached: a kept input still has requires_grad, a rebuilt one (_OutputRecipe) does not, and torch.compile
+    # guards on the flag, so the two would run two compiled graphs, fused differently (fp32 gradients a rounding
+    # step apart). Nothing is recorded in this backward, so detaching changes no value.
+    a = a.detach() if a is not None else None
+    b = b.detach() if b is not None else None
     merged = pre == "merge_heads"
     x, cpre = (_layer_input(pre, a, None), None) if merged else (a, pre)
     extra = () if zm1 is None else ("from_codes", str(tern.dtype))
-    core = _fast(_core_layer_backward, *_layer_key(cpre, x, tern, (str(dy.dtype), pack, codes is None, arith is None,
-                                                                   had is None) + flags + extra), check=_check_floats)
+    if _int_grad_ok(dy, x, b, tern, arith, had, codes, cpre):
+        # experimental, other arithmetic by design: not compared with the bf16 backward (see configure)
+        core = _fast(_core_layer_backward, *_layer_key(cpre, x, tern, (str(dy.dtype), pack, _CFG["grad_mm"])
+                                                       + flags + extra, b), impl=_int_layer_backward)
+    else:
+        impl = _fused_down_backward if _fused_down_ok(x, b, tern, arith, had, codes, cpre) else None
+        core = _fast(_core_layer_backward, *_layer_key(cpre, x, tern, (str(dy.dtype), pack, codes is None,
+                                                                       arith is None, had is None) + flags + extra, b),
+                     check=_check_floats, impl=impl)
     args = (dy, x, b, gain, tern, wscale, arith, had, codes, s, r, cpre, pack, *flags)
     da, db, dgain, dbias, dw = core(*args) if zm1 is None else core(*args, zm1)
     if merged and da is not None:
         bsz, h, t, hd = a.shape
         da = da.reshape(bsz, t, h, hd).transpose(1, 2)
     return da, db, dgain, dbias, dw
+
+
+def _weight_grad_sink(callback, dy, codes, s, pack):
+    """For a callback carrying a `dw_sink` (see lean_forward's weight_grad_sink): a function that adds the layer's
+    weight gradient dy^T @ (codes * s) straight into the sum the sink names, or None if it cannot (no sum, no kept
+    codes, or a case the kernel does not cover). A sum of another shape than the layer's [out, in] is an error: the
+    kernel takes its sizes from the sum and would read past dy and the codes."""
+    ask = getattr(callback, "dw_sink", None)
+    if ask is None or codes is None:
+        return None
+    acc = ask()
+    if acc is None:
+        return None
+    dy2 = dy.reshape(-1, dy.shape[-1])
+    c2 = codes.reshape(-1, codes.shape[-1])
+    want = (dy2.shape[1], c2.shape[1] * (2 if pack else 1))
+    got = tuple(getattr(acc, "shape", ()))
+    if got != want and not (pack and len(got) == 2 and got[0] == want[0] and got[1] == want[1] - 1):
+        raise ValueError(f"weight_grad_sink returned a sum of shape {got} for a layer of shape {want}")
+    s1 = s.reshape(-1)
+    if s1.numel() != dy2.shape[0] or not acc.can_add_matmul(dy2, c2, pack):
+        return None
+    return partial(acc.add_matmul, dy2, c2, s1, pack)
+
+
+class _OutputRecipe:
+    """What rebuilds a lean layer's output exactly from what that layer keeps anyway (L4 of the low-bit plan): its
+    activation codes, quantizer scale, ternary weight (or latent-code handle), layer scale and bias. Filled by the
+    gate_up layer's forward when its matmul ran on integer codes (tern_kernels.tern_matmul: an exact integer sum,
+    then one fp32 scaling), so a rebuild gives the same bits. The down layer keeps this record instead of gate and
+    up, the FFN's widest kept activations (2 x ffn_dim x 2 bytes per token), and rebuilds them in its backward.
+    The o layer fills one too: the gate_up layer then keeps it with a reference to the block input (which the qkv
+    layer keeps anyway) instead of the fp32 mid-block residual x + o(y), and rebuilds that sum in its backward."""
+
+    __slots__ = ("codes", "s", "tern", "src", "zm1", "wscale", "bias", "pack", "k", "dtype", "split", "site")
+
+    def __init__(self, site=None):
+        self.codes, self.site = None, site               # site: the rebuild site (REBUILD_SITES), for profiling
+
+    def fill(self, codes, s, tern, src, zm1, wscale, bias, pack, k, dtype):
+        self.codes, self.s, self.tern, self.src, self.zm1 = codes, s, tern, src, zm1
+        self.wscale, self.bias, self.pack, self.k, self.dtype = wscale, bias, pack, k, dtype
+
+    def rebuild(self):
+        tern, zm1 = self.tern, self.zm1
+        if self.src is not None:
+            if self.src.check is not None:
+                self.src.check()
+            tern, zm1 = self.src.codes, self.src.zm1
+        q8 = unpack_nibbles(self.codes, self.k) if self.pack else self.codes
+        return _tern_linear(q8, tern, self.s, self.wscale, zm1, self.bias, self.dtype)
+
+
+def _int_path(a, tern, arith, act_bits):
+    """True if the layer forward multiplies integer codes (see _int_linear_ok), from its inputs."""
+    return (_CFG["int_mm"] and arith is None and act_bits <= 8 and a.is_cuda and tern.dtype == torch.int8
+            and _TK.available(a.device))
+
+
+_KEEP8 = os.environ.get("TBT_KEEP_INT8", "").strip().lower()      # "", "64" (per 64 values) or "row"
+
+
+def _keep8_ok(t):
+    """Keep this float layer input as int8 codes + fp32 scales (TBT_KEEP_INT8) instead of by reference."""
+    return (bool(_KEEP8) and t is not None and t.is_cuda and t.dtype in (torch.float32, torch.bfloat16)
+            and t.shape[-1] % 64 == 0 and t.numel() >= 1 << 16)
+
+
+def _q8(t):
+    """t -> (int8 codes, fp32 scale per block): symmetric, round to nearest, block 64 along the last dim ("row": the
+    whole last dim). Cached on the tensor, so that two layers keeping the same input share one copy."""
+    c = getattr(t, "_tbt_q8", None)
+    if c is not None and c[2] == t._version:
+        return c[0], c[1]
+    if _KEEP8 == "row" and t.is_contiguous() and _FK.available(t.device):     # one pass, Triton
+        q, sc = _FK.row_q8(t.detach())
+        t._tbt_q8 = (q, sc, t._version)
+        return q, sc
+    blk = t.shape[-1] if _KEEP8 == "row" else 64
+    x = t.detach().reshape(-1, blk).float()
+    sc = x.abs().amax(1, keepdim=True).clamp_min(1e-30) / 127
+    q = torch.round(x / sc).to(torch.int8)
+    t._tbt_q8 = (q, sc, t._version)
+    return q, sc
+
+
+def _dq8(q, sc, shape, dtype):
+    if sc.dim() == 1:                    # the Triton path's per-row scales
+        return _FK.row_dq8(q, sc, dtype)
+    return (q.float() * sc).reshape(shape).to(dtype)
 
 
 class _LeanLayerFn(torch.autograd.Function):
@@ -620,7 +1116,12 @@ class _LeanLayerFn(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b, gain, bias, tern, wscale, latent, had, opts):
-        pre, act_bits, eps, pack, ste_arith, callback, fast = opts
+        pre, act_bits, eps, pack, ste_arith, callback, fast = opts[:7]
+        recipe = opts[7] if len(opts) > 7 else None      # ("fill" | "use", _OutputRecipe), see _OutputRecipe
+        opts = opts[:7]
+        if pre == "relu2_gate":
+            pre = _relu2_pre(a)
+            opts = (pre,) + tuple(opts[1:])
         arith = latent if ste_arith else None
         run = _fast_layer_forward if fast else _default_layer_forward
         src = zm1 = None
@@ -630,7 +1131,28 @@ class _LeanLayerFn(torch.autograd.Function):
         ctx.opts = opts
         ctx.has_bias = bias is not None
         ctx.src = src
-        ctx.save_for_backward(a, b, gain, None if src is not None else tern, wscale, arith, had, codes, s, r)
+        ctx.recipe = None
+        fill = recipe[1] if recipe is not None and recipe[0] == "fill" else (
+            recipe[3] if recipe is not None and recipe[0] == "resid" else None)
+        if fill is not None and codes is not None and _int_path(a, tern, arith, act_bits):
+            fill.fill(codes, s, None if src is not None else tern, src, zm1, wscale, bias, pack, gain.shape[0],
+                           y.dtype)
+        keep_a, keep_b = a, b
+        if (recipe is not None and recipe[0] == "use" and recipe[1].codes is not None and b is not None
+                and a.shape == b.shape):                 # gate and up are rebuilt in backward, not kept
+            ctx.recipe, ctx.split = recipe[1], a.shape[-1]
+            keep_a = keep_b = None
+        elif recipe is not None and recipe[0] == "use" and recipe[1].codes is not None and b is None:
+            ctx.recipe, ctx.split = recipe[1], 0         # the unsplit gate_up output, rebuilt whole
+            keep_a = None
+        elif recipe is not None and recipe[0] == "resid" and recipe[2].codes is not None and b is None:
+            ctx.recipe, ctx.split = recipe[2], None      # a = x0 + o(y): rebuilt in backward from x0 and o's codes
+            keep_a = recipe[1]
+        ctx.q8, q8 = None, ()
+        if fast and keep_b is None and not str(opts[0]).startswith("relu2") and _keep8_ok(keep_a):
+            ctx.q8, q8, keep_a = (keep_a.shape, keep_a.dtype), _q8(keep_a), None
+        ctx.save_for_backward(keep_a, keep_b, gain, None if src is not None else tern, wscale, arith, had, codes, s, r,
+                              *q8)
         return y
 
     @staticmethod
@@ -638,19 +1160,38 @@ class _LeanLayerFn(torch.autograd.Function):
     def backward(ctx, dy):
         if dy is None:
             return (None,) * 9
-        a, b, gain, tern, wscale, arith, had, codes, s, r = ctx.saved_tensors
+        saved = ctx.saved_tensors
+        a, b, gain, tern, wscale, arith, had, codes, s, r = saved[:10]
+        if ctx.q8 is not None:           # kept as int8 (TBT_KEEP_INT8)
+            a = _dq8(saved[10], saved[11], *ctx.q8)
         pre, act_bits, eps, pack, ste_arith, callback, fast = ctx.opts
         need = ctx.needs_input_grad
+        if ctx.recipe is not None:       # rebuilt from another layer's codes (same bits), see _OutputRecipe
+            if ctx.split is None:        # the mid-block residual: block input + o layer output, as the forward added
+                a = a + ctx.recipe.rebuild()
+            elif ctx.split == 0:         # the unsplit gate_up output, from the gate_up layer's codes
+                a = ctx.recipe.rebuild()
+            else:                        # gate and up, from the gate_up layer's codes
+                a, b = ctx.recipe.rebuild().split(ctx.split, dim=-1)
+            # the record stays: a second backward over a retained graph rebuilds again (it holds only references
+            # to codes the layers keep anyway)
         zm1, src = None, ctx.src
         if src is not None:              # rebuild the weight from the codes, which must be the forward's
             if src.check is not None:
                 src.check()
             tern, zm1 = src.codes, src.zm1
+        # With a callback the latent never receives the gradient (it is passed for ste_arith only), so a sink may take it
+        sink = (_weight_grad_sink(callback, dy, codes, s, pack)
+                if not (fast and _CFG["grad_mm"] in ("int8_dw", "int8")) else None)   # int8 dW: via the callback
+        need_w = (callback is not None or need[6]) and sink is None
+        dw_f32 = callback is None          # the latent's .grad is fp32; a callback takes the matmul's dtype (G1)
         if fast:
-            flags = (ctx.has_bias and need[3], need[0], need[1], need[2], callback is not None or need[6])
+            flags = (ctx.has_bias and need[3], need[0], need[1], need[2], need_w, dw_f32)
             with torch.autocast(dy.device.type, enabled=False):
                 da, db, dgain, dbias, dw = _fast_layer_backward(dy, a, b, gain, tern, wscale, arith, had, codes, s, r,
                                                                 pre, pack, flags, zm1)
+                if sink is not None:
+                    sink()
                 if callback is not None:
                     callback(dw)
                     dw = None
@@ -659,8 +1200,10 @@ class _LeanLayerFn(torch.autograd.Function):
             x = _layer_input(pre, a, b)
             dx, dgain, dbias, dw = _layer_backward(
                 dy, x, gain, ctx.has_bias and need[3], tern, wscale, arith, had, codes, s, r, pack,
-                need_x=need[0] or need[1], need_gain=need[2], need_w=callback is not None or need[6], zm1=zm1)
+                need_x=need[0] or need[1], need_gain=need[2], need_w=need_w, zm1=zm1, dw_f32=dw_f32)
             del x
+            if sink is not None:
+                sink()
             if callback is not None:
                 callback(dw)
                 dw = None
@@ -669,11 +1212,12 @@ class _LeanLayerFn(torch.autograd.Function):
 
 
 def lean_bitlinear(x, tern, scale, gain, bias=None, *, hadamard=None, act_bits=4, eps=1e-6, latent=None,
-                   on_weight_grad=None, pack=False, ste_arith=None, pre=None, fast=None):
+                   on_weight_grad=None, pack=False, ste_arith=None, pre=None, fast=None, recipe=None):
     """One ternary layer: RMSNorm(gain) -> [block-Hadamard] -> per-token absmax quantizer -> ternary matmul -> [bias].
 
     x          layer input [..., in]. With pre="merge_heads": the attention output [B, H, T, head_dim], merged
-               inside (the copy is not kept). With pre="relu2_gate": a tuple (gate, up); the layer input
+               inside (the copy is not kept). With pre="relu2_gate": a tuple (gate, up), or the unsplit gate_up
+               output [..., 2 * in] (then backward returns one gradient for it, see _gate_up); the layer input
                relu(gate)^2 * up is formed inside and recomputed in backward (gate and up are kept, not the product).
     tern       [out, in] ternary codes in {-1, 0, 1}, any dtype (int8 keeps the reference small); or a
                TernaryCodes (latent codes + threshold): then no ternary tensor is formed or kept for backward.
@@ -692,10 +1236,10 @@ def lean_bitlinear(x, tern, scale, gain, bias=None, *, hadamard=None, act_bits=4
     assert not (ste_arith and latent is None), "ste_arith needs the float latent"
     assert not (pack and act_bits > 4), "pack=True needs act_bits <= 4"
     assert act_bits <= 8 or act_bits >= 16, "codes are stored as int8"
-    a, b = x if pre == "relu2_gate" else (x, None)
+    a, b = x if (pre == "relu2_gate" and isinstance(x, (tuple, list))) else (x, None)
     if not torch.is_tensor(scale):
         scale = torch.as_tensor(scale, dtype=torch.float32, device=a.device)
-    opts = (pre, act_bits, eps, pack, ste_arith, on_weight_grad, fast)
+    opts = (pre, act_bits, eps, pack, ste_arith, on_weight_grad, fast) + (() if recipe is None else (recipe,))
     sink = latent if (ste_arith or on_weight_grad is None) else None
     if not torch.is_grad_enabled():      # no graph is wanted: the same forward, without building the codes to keep
         arith = sink if ste_arith else None
@@ -711,7 +1255,7 @@ def lean_bitlinear(x, tern, scale, gain, bias=None, *, hadamard=None, act_bits=4
 
 
 def lean_layer(m: BitLinear, x, *, tern=None, scale=None, on_weight_grad=None, pack=False, ste_arith=None, pre=None,
-               fast=None):
+               fast=None, recipe=None):
     """`lean_bitlinear` with the parameters of an existing BitLinear. If `tern`/`scale` are not given they are
     computed from the float latent, which then also receives the gradient (unless a callback is given)."""
     assert m.quant == "ternary", "lean_layer reproduces the ternary training path only"
@@ -721,7 +1265,7 @@ def lean_layer(m: BitLinear, x, *, tern=None, scale=None, on_weight_grad=None, p
         latent = m.weight
     return lean_bitlinear(x, tern, scale, m.norm.weight, m.bias, hadamard=m.h if m.use_hadamard else None,
                           act_bits=m.act_bits, eps=m.norm.eps, latent=latent, on_weight_grad=on_weight_grad,
-                          pack=pack and m.act_bits <= 4, ste_arith=ste_arith, pre=pre, fast=fast)
+                          pack=pack and m.act_bits <= 4, ste_arith=ste_arith, pre=pre, fast=fast, recipe=recipe)
 
 
 # ----------------------------------------------------------------------------
@@ -732,7 +1276,8 @@ class _Relu2GateFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, gate, up):
         ctx.save_for_backward(gate, up)
-        return F.relu(gate).square() * up
+        ctx.pre = _relu2_pre(gate)       # the backward squares in the dtype this forward squared in
+        return _layer_input(ctx.pre, gate, up)
 
     @staticmethod
     @once_differentiable
@@ -740,7 +1285,7 @@ class _Relu2GateFn(torch.autograd.Function):
         if d is None:
             return None, None
         gate, up = ctx.saved_tensors
-        return _input_backward("relu2_gate", gate, up, d, *ctx.needs_input_grad)
+        return _input_backward(ctx.pre, gate, up, d, *ctx.needs_input_grad)
 
 
 def relu2_gate(gate, up):
@@ -750,8 +1295,9 @@ def relu2_gate(gate, up):
 
 class _LeanNormFn(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, gain, eps, fast=False):
-        n, r = (_fast(_norm_forward, str(x.dtype), x.shape[-1], check=_check_floats) if fast else _norm_forward)(x, gain, eps)
+    def forward(ctx, x, gain, eps, fast=False, out_dtype=None):
+        fn = _fast(_norm_forward, str(x.dtype), x.shape[-1], str(out_dtype), check=_check_floats) if fast else _norm_forward
+        n, r = fn(x, gain, eps, out_dtype)
         ctx.fast = fast
         ctx.save_for_backward(x, gain, r)
         return n
@@ -760,56 +1306,84 @@ class _LeanNormFn(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, d):
         if d is None:
-            return None, None, None
+            return None, None, None, None, None
         x, gain, r = ctx.saved_tensors
         if ctx.fast:
             need = ctx.needs_input_grad
             core = _fast(_norm_backward, str(x.dtype), x.shape[-1], str(d.dtype), need[0], need[1], check=_check_floats)
             with torch.autocast(d.device.type, enabled=False):
                 dx, dgain = core(d.float(), x, gain, r, need[0], need[1], False)
-            return dx, dgain, None, None
+            return dx, dgain, None, None, None
         with torch.autocast(d.device.type, enabled=False):
             # .float() copies only when d is not fp32. Tested by dtype, not `dn is not d`: under torch.compile
             # the identity test is always true and the incoming gradient would be overwritten in place.
             dx, dgain = _norm_backward(d.float(), x, gain, r, ctx.needs_input_grad[0], ctx.needs_input_grad[1],
                                        own=d.dtype != torch.float32)
-        return dx, dgain, None
+        return dx, dgain, None, None, None
 
 
-def lean_rmsnorm(x, gain, eps=1e-6, fast=None):
-    """RMSNorm keeping a reference to x and the per-token inverse rms (autograd keeps two fp32 copies)."""
-    if _CFG["fast"] if fast is None else fast:
-        return _LeanNormFn.apply(x, gain, eps, True)
-    return _LeanNormFn.apply(x, gain, eps)
+def lean_rmsnorm(x, gain, eps=1e-6, fast=None, out_dtype=None):
+    """RMSNorm keeping a reference to x and the per-token inverse rms (autograd keeps two fp32 copies).
+    out_dtype: dtype of the output (default x's); its gradient arrives in that dtype and is widened to fp32 here."""
+    return _LeanNormFn.apply(x, gain, eps, bool(_CFG["fast"] if fast is None else fast), out_dtype)
 
 
 # ----------------------------------------------------------------------------
 # Tied head + cross-entropy, chunk by chunk
 # ----------------------------------------------------------------------------
 
-def _core_ce_chunk(hc, e, tg, valid, inv_n, de, need_h, need_e):
+def _core_ce_chunk(hc, e, tg, valid, inv_n, need_grad, unscaled):
     """One chunk of the head and loss, as _ChunkedCEFn.forward computes it, as one pure function: returns the
-    chunk's summed loss and its gradient for h, and adds its gradient for the embedding into `de`."""
-    cd = e.dtype
-    hc = hc.to(cd)
+    chunk's summed loss and d loss / d logits in e's dtype (None without need_grad). hc is in e's dtype already.
+    The two gradient matmuls run outside (see _ChunkedCEFn.forward: they take an fp32 output dtype there).
+    unscaled: dl is softmax - onehot without the 1/n (see _ChunkedCEFn, K5), and the caller applies inv_n."""
     lp = F.log_softmax(F.linear(hc, e).float(), dim=-1)
     idx = tg.clamp(min=0).unsqueeze(1)
     part = (-lp.gather(1, idx).squeeze(1) * valid).sum()
-    if not (need_h or need_e):
+    if not need_grad:
         return part, None
-    dl = lp.exp() * inv_n
+    sc = 1.0 if unscaled else inv_n
+    dl = lp.exp() if unscaled else lp.exp() * inv_n
     # the target entry gets -inv_n added: a select instead of scatter_add (same values bit for bit; the compiler can
     # fuse it with the exp and the scaling instead of materialising the whole fp32 [chunk, vocab] buffer for the scatter)
     hit = torch.arange(dl.shape[1], device=dl.device).unsqueeze(0) == idx
-    dl = torch.where(hit, dl - inv_n, dl)
-    dl = (dl * valid.unsqueeze(1)).to(cd)
-    dh = dl.mm(e) if need_h else None
-    if need_e:
-        if cd == torch.float32:
-            de.addmm_(dl.t(), hc)
-        else:
-            de.add_(dl.t().mm(hc))
-    return part, dh
+    dl = torch.where(hit, dl - sc, dl)
+    return part, (dl * valid.unsqueeze(1)).to(e.dtype)
+
+
+def _ce_chunk_eager(hc, e, tg, valid, inv_n, need_grad, unscaled):
+    """_core_ce_chunk in place on one fp32 [chunk, vocab] buffer (the default path)."""
+    lp = F.log_softmax(F.linear(hc, e).float(), dim=-1)          # [chunk, vocab] fp32
+    idx = tg.clamp(min=0).unsqueeze(1)
+    part = (-lp.gather(1, idx).squeeze(1) * valid).sum()
+    if not need_grad:
+        return part, None
+    # d loss / d logits = (softmax - onehot) / n, built in place on the chunk
+    lp.exp_()
+    if unscaled:
+        lp.scatter_add_(1, idx, torch.full(idx.shape, -1.0, dtype=lp.dtype, device=lp.device))
+    else:
+        lp.mul_(inv_n)
+        lp.scatter_add_(1, idx, (-inv_n).expand(idx.shape).to(lp.dtype))
+    lp.mul_(valid.unsqueeze(1))                  # ignored targets get no gradient
+    return part, lp.to(e.dtype)
+
+
+def _de_add(de, dl, hc):
+    """de += dl^T @ hc, de fp32 [vocab, d]; de None: this is the first chunk. Returns de.
+    G3: on CUDA a 16-bit dl accumulates straight into fp32 (mm/addmm with out_dtype, de written in place by the
+    matmul's epilogue): no 16-bit [vocab, d] product per chunk to write, read and add, no zero fill, and no rounding of
+    each chunk's product to 16 bits (so not the bits of the form below; more precise). The out_dtype kernels are
+    CUDA only; elsewhere, and for fp32, as before."""
+    if dl.dtype != torch.float32 and dl.is_cuda:
+        if de is None:
+            return torch.mm(dl.t(), hc, out_dtype=torch.float32)
+        return torch.addmm(de, dl.t(), hc, out_dtype=torch.float32, out=de)
+    if de is None:
+        de = torch.zeros(dl.shape[1], hc.shape[1], dtype=torch.float32, device=dl.device)
+    if dl.dtype == torch.float32:
+        return de.addmm_(dl.t(), hc)
+    return de.add_(dl.t().mm(hc))
 
 
 class _ChunkedCEFn(torch.autograd.Function):
@@ -817,51 +1391,56 @@ class _ChunkedCEFn(torch.autograd.Function):
     def forward(ctx, h, emb, targets, chunk, ignore_index, need_h, need_e, *extra):
         on_embed_grad = extra[0] if extra else None
         fast = len(extra) > 1 and extra[1]
+        summed = len(extra) > 2 and extra[2]          # reduction="sum": no division by the number of valid targets
         d = h.shape[-1]
         h2, tg = h.reshape(-1, d), targets.reshape(-1)
         n = tg.numel()
         cd = F.linear(h2[:1], emb[:1]).dtype          # dtype the caller's autocast gives the head matmul
         valid_all = tg != ignore_index
-        inv_n = 1.0 / valid_all.sum()                 # fp32 0-dim; inf if nothing is valid (loss is nan, as in torch)
+        if summed:                                    # the sum over valid targets: 0 (and zero gradients) if none is valid
+            inv_n = torch.ones((), dtype=torch.float32, device=h.device)
+        else:
+            inv_n = 1.0 / valid_all.sum()             # fp32 0-dim; inf if nothing is valid (loss is nan, as in torch)
+        # K5: an fp16 weight (the packed trainer stores the embedding in fp16) under 16-bit autocast is used as it is,
+        # the three head matmuls in fp16, instead of a bf16 copy of the whole embedding (258 MB of traffic per step
+        # at 490M, and a 129 MB transient). Only for a callback that takes the embedding gradient with a separate
+        # scale (`on_embed_grad.takes_scale`): in fp16, (softmax - onehot) / n would be subnormal (1/n = 2.4e-4 at
+        # 4,096 tokens), so dl is formed unscaled and 1/n is applied in fp32 after the matmuls: to h's gradient here,
+        # and to the embedding's by the callback, which reads it anyway (tbt/real.py folds it into the update).
+        takes_scale = on_embed_grad is not None and getattr(on_embed_grad, "takes_scale", False)
+        f16 = (takes_scale and need_e and emb.dtype == torch.float16 and cd in (torch.bfloat16, torch.float16)
+               and h.is_cuda)
+        gd = torch.float16 if f16 else cd             # dtype of the head's matmuls
         with torch.autocast(h.device.type, enabled=False):
-            e = emb.to(cd)
+            e = emb if emb.dtype == gd else emb.to(gd)
             dh = torch.empty(n, d, dtype=cd, device=h.device) if need_h else None
-            de = torch.zeros(emb.shape, dtype=torch.float32, device=h.device) if need_e else None
+            de = None
             total = torch.zeros((), dtype=torch.float32, device=h.device)
-            core = _fast(_core_ce_chunk, str(h.dtype), str(cd), tuple(emb.shape), need_h, need_e,
-                         check=_check_floats, mutated=(5,)) if fast else None
+            core = _fast(_core_ce_chunk, str(h.dtype), str(gd), tuple(emb.shape), need_h or need_e, f16,
+                         check=_check_floats) if fast else _ce_chunk_eager
             for i in range(0, n, chunk):
-                if fast:
-                    part, dhc = core(h2[i:i + chunk], e, tg[i:i + chunk], valid_all[i:i + chunk], inv_n, de, need_h, need_e)
-                    total += part
-                    if need_h:
-                        dh[i:i + chunk] = dhc
+                hc = h2[i:i + chunk].to(gd)
+                part, dl = core(hc, e, tg[i:i + chunk], valid_all[i:i + chunk], inv_n, need_h or need_e, f16)
+                total += part
+                if dl is None:
                     continue
-                hc = h2[i:i + chunk].to(cd)
-                lp = F.log_softmax(F.linear(hc, e).float(), dim=-1)          # [chunk, vocab] fp32
-                valid = valid_all[i:i + chunk]
-                idx = tg[i:i + chunk].clamp(min=0).unsqueeze(1)
-                total += (-lp.gather(1, idx).squeeze(1) * valid).sum()
-                if not (need_h or need_e):
-                    continue
-                # d loss / d logits = (softmax - onehot) / n, built in place on the chunk
-                lp.exp_().mul_(inv_n)
-                lp.scatter_add_(1, idx, (-inv_n).expand(idx.shape).to(lp.dtype))
-                lp.mul_(valid.unsqueeze(1))                  # ignored targets get no gradient
-                dl = lp.to(cd)
-                del lp
                 if need_h:
-                    dh[i:i + chunk] = dl.mm(e)
-                if need_e:
-                    if cd == torch.float32:
-                        de.addmm_(dl.t(), hc)
+                    if f16:                           # fp32 out, scaled in fp32, rounded once to dh's dtype
+                        dh[i:i + chunk] = torch.mm(dl, e, out_dtype=torch.float32).mul_(inv_n)
                     else:
-                        de.add_(dl.t().mm(hc))
+                        torch.mm(dl, e, out=dh[i:i + chunk])
+                if need_e:
+                    de = _de_add(de, dl, hc)
                 del dl
+            if need_e and de is None:                 # no tokens
+                de = torch.zeros(emb.shape, dtype=torch.float32, device=h.device)
         ctx.h_shape, ctx.h_dtype = h.shape, h.dtype
         ctx.n_inputs = 7 + len(extra)
         if on_embed_grad is not None and de is not None:
-            on_embed_grad(de)                         # handed over: not stashed, and autograd gets none
+            if takes_scale:                           # the gradient is de * scale (scale None: de itself)
+                on_embed_grad(de, inv_n if f16 else None)
+            else:
+                on_embed_grad(de)                     # handed over: not stashed, and autograd gets none
             de = None
         ctx.save_for_backward(dh, de)
         return total * inv_n
@@ -874,13 +1453,17 @@ class _ChunkedCEFn(torch.autograd.Function):
             return (None, None) + rest
         dh, de = ctx.saved_tensors
         if dh is not None:
-            dh = dh.reshape(ctx.h_shape).to(ctx.h_dtype) * g
+            # K7: when h is in the stash's dtype (the final norm gives the head's dtype, K4) one out-of-place multiply,
+            # no widened copy (not in place: a retained graph runs this twice on the same stash)
+            dh = dh.reshape(ctx.h_shape)
+            dh = dh * g if dh.dtype == ctx.h_dtype else dh.to(ctx.h_dtype).mul_(g)
         if de is not None:
             de = de * g
         return (dh, de) + rest
 
 
-def chunked_ce(h, embedding_weight, targets, chunk=1024, ignore_index=-100, on_embed_grad=None, fast=None):
+def chunked_ce(h, embedding_weight, targets, chunk=1024, ignore_index=-100, on_embed_grad=None, fast=None,
+               reduction="mean"):
     """mean cross_entropy(h @ embedding_weight.T, targets), `chunk` tokens at a time.
 
     Equal to F.cross_entropy(F.linear(h, w).float().view(-1, V), targets.view(-1)) as TernaryLM computes it.
@@ -896,8 +1479,18 @@ def chunked_ce(h, embedding_weight, targets, chunk=1024, ignore_index=-100, on_e
                     autograd gets no gradient for embedding_weight from the head. The gradient is that of the
                     loss itself: a caller that scales the loss before backward() scales it too. With the
                     callback, embedding_weight need not require a gradient.
+                    A callback with the attribute `takes_scale = True` is called as callback(grad, scale) instead,
+                    the gradient being grad * scale (scale a 0-dim fp32 tensor, or None for grad itself). That lets
+                    an fp16 embedding_weight under CUDA autocast be used in fp16 as it is (no 16-bit copy of the
+                    whole matrix; the head's matmuls in fp16, which is more precise than bf16 here) with the 1/n of
+                    the mean left to the callback (see _ChunkedCEFn.forward).
     fast            run each chunk's arithmetic through torch.compile (None: the module setting).
+    reduction       "mean" (torch's: nan if no target is valid) or "sum" (the sum over valid targets, and its
+                    gradients; 0 and zero gradients if none is valid). Gradient accumulation sums micro-batches
+                    this way and divides by the total count of valid targets once, at the end.
     """
+    if reduction not in ("mean", "sum"):
+        raise ValueError(f"reduction must be 'mean' or 'sum', not {reduction!r}")
     # Which gradients to build is decided here, not from ctx.needs_input_grad inside forward. While
     # torch.compile traces, the output of another custom function reports requires_grad=False (measured:
     # lean_rmsnorm -> chunked_ce lost the gradient for h), so under tracing both are always built.
@@ -906,7 +1499,10 @@ def chunked_ce(h, embedding_weight, targets, chunk=1024, ignore_index=-100, on_e
     args = (h, embedding_weight, targets, int(chunk), int(ignore_index),
             grad and (tracing or h.requires_grad),
             grad and (tracing or embedding_weight.requires_grad or on_embed_grad is not None))
-    if _CFG["fast"] if fast is None else fast:
+    fast = _CFG["fast"] if fast is None else fast
+    if reduction == "sum":
+        return _ChunkedCEFn.apply(*args, on_embed_grad, bool(fast), True)
+    if fast:
         return _ChunkedCEFn.apply(*args, on_embed_grad, True)
     if on_embed_grad is None:            # the call as it always was: seven inputs
         return _ChunkedCEFn.apply(*args)
@@ -917,13 +1513,19 @@ def chunked_ce(h, embedding_weight, targets, chunk=1024, ignore_index=-100, on_e
 # Whole model
 # ----------------------------------------------------------------------------
 
-def _core_split_rope(y, cos, sin, n_heads):
-    """The qkv output [B, T, 3C] -> q, k (rotated) and v, each [B, H, T, C/H]: the same operations _block_forward
-    runs one by one, as one pure function so that the compiler can fuse them (no fp32 temporaries per head)."""
-    bsz, t, c3 = y.shape
-    c = c3 // 3
-    q, k, v = y.split(c, dim=-1)
-    q, k, v = (z.view(bsz, t, n_heads, c // n_heads).transpose(1, 2) for z in (q, k, v))
+def _qkv_split(y, n_heads, n_kv):
+    """The qkv output [B, T, C + 2 KV D] -> q [B, H, T, D], k and v [B, KV, T, D] (n_kv = n_heads: [B, T, 3C])."""
+    bsz, t, w = y.shape
+    d = w // (n_heads + 2 * n_kv)
+    q, k, v = y.split([n_heads * d, n_kv * d, n_kv * d], dim=-1)
+    return (q.view(bsz, t, n_heads, d).transpose(1, 2), k.view(bsz, t, n_kv, d).transpose(1, 2),
+            v.view(bsz, t, n_kv, d).transpose(1, 2))
+
+
+def _core_split_rope(y, cos, sin, n_heads, n_kv=None):
+    """The qkv output -> q, k (rotated) and v, [B, heads, T, D]: the same operations _block_forward runs one by
+    one, as one pure function so that the compiler can fuse them (no fp32 temporaries per head)."""
+    q, k, v = _qkv_split(y, n_heads, n_kv or n_heads)
     return _apply_rope(q, cos, sin), _apply_rope(k, cos, sin), v.contiguous()
 
 
@@ -931,8 +1533,8 @@ def _core_unrope_merge(gq, gk, gv, cos, sin):
     """Backward of _core_split_rope: the rotation is linear, so its transpose is the rotation by the opposite angle;
     then the three head-shaped gradients go back side by side as the gradient of the qkv output [B, T, 3C]."""
     gq, gk = _apply_rope(gq, cos, -sin), _apply_rope(gk, cos, -sin)
-    b, h, t, d = gq.shape
-    return torch.cat([z.transpose(1, 2).reshape(b, t, h * d) for z in (gq, gk, gv)], dim=-1)
+    b, _, t, d = gq.shape
+    return torch.cat([z.transpose(1, 2).reshape(b, t, z.shape[1] * d) for z in (gq, gk, gv)], dim=-1)
 
 
 class _SplitRopeFn(torch.autograd.Function):
@@ -943,48 +1545,144 @@ class _SplitRopeFn(torch.autograd.Function):
     once to the activation dtype, where autograd rounds its two terms separately and adds them: not bit-identical."""
 
     @staticmethod
-    def forward(ctx, y, cos, sin, n_heads):
+    def forward(ctx, y, cos, sin, n_heads, n_kv=None):
         ctx.cs = (cos, sin)
-        f = _fast(_core_split_rope, str(y.dtype), tuple(y.shape[1:]), n_heads, check=_check_floats)
-        return f(y, cos, sin, n_heads)
+        n_kv = n_kv or n_heads
+        ctx.heads = (n_heads, n_kv, n_kv)
+        ctx.kernels = _FK.rope_ok(y, cos, n_heads, n_kv)
+        if _FK.rope_ok(y, cos, n_heads, n_kv):
+            return _FK.split_rope(y, cos, sin, n_heads, n_kv)       # one kernel, the same bits
+        f = _fast(_core_split_rope, str(y.dtype), tuple(y.shape[1:]), n_heads, n_kv, check=_check_floats)
+        return f(y, cos, sin, n_heads, n_kv)
 
     @staticmethod
     @once_differentiable
     def backward(ctx, gq, gk, gv):
         cos, sin = ctx.cs
         ref = next(g for g in (gq, gk, gv) if g is not None)
-        gq, gk, gv = (torch.zeros_like(ref) if g is None else g for g in (gq, gk, gv))
-        f = _fast(_core_unrope_merge, str(ref.dtype), tuple(ref.shape[1:]), check=_check_floats)
-        return f(gq, gk, gv, cos, sin), None, None, None
+        gq, gk, gv = (torch.zeros(ref.shape[0], h, *ref.shape[2:], dtype=ref.dtype, device=ref.device) if g is None
+                      else g for g, h in zip((gq, gk, gv), ctx.heads))
+        if ctx.kernels:
+            return _FK.unrope_merge(gq, gk, gv, cos, sin), None, None, None, None
+        f = _fast(_core_unrope_merge, str(ref.dtype), tuple(gq.shape[1:]), tuple(gk.shape[1:]), check=_check_floats)
+        return f(gq, gk, gv, cos, sin), None, None, None, None
 
 
-def _block_forward(blk, x, cos, sin, layer, fuse, fast=False):
+def _block_forward(blk, x, cos, sin, layer, fuse, fast=False, bi=None, attention=None):
     """One transformer block of TernaryLM through the lean pieces. `layer(m, x, pre=None)` runs one BitLinear.
-    fast: the split into heads and the rotary step run as one compiled function (same arithmetic)."""
+    fast: the split into heads and the rotary step run as one compiled function (same arithmetic). bi: the block's
+    physical index, for a rebuild policy limited to some blocks."""
     at, ff = blk.attn, blk.ffn
     bsz, t, c = x.shape
-    if fast:
-        q, k, v = _SplitRopeFn.apply(layer(at.qkv, x), cos, sin, at.n_heads)
+    blocks = _CFG["rebuild_blocks"]
+    on = fuse and _CFG["int_mm"] and torch.is_grad_enabled() and (blocks is None or bi is None or bi in blocks)
+    sites = _CFG["rebuild"] if on else frozenset()
+    qrec = _OutputRecipe("attention") if "attention" in sites else None
+    qkv = layer(at.qkv, x) if qrec is None else layer(at.qkv, x, recipe=("fill", qrec))
+    n_kv, win = getattr(at, "n_kv_heads", at.n_heads), getattr(at, "window", 0)
+    if attention is not None:
+        win = attention
+    q, k, v = _split_heads_rope(qkv, cos, sin, at.n_heads, fast, n_kv)   # v is a copy: the qkv output can be freed
+    del qkv
+    if qrec is not None and qrec.codes is not None:
+        y = _AttnRebuildFn.apply(q, k, v, partial(_split_heads_rope, cos=cos, sin=sin, n_heads=at.n_heads, fast=fast,
+                                                  n_kv=n_kv), qrec, win)
     else:
-        q, k, v = layer(at.qkv, x).split(c, dim=-1)
-        q, k, v = (z.view(bsz, t, at.n_heads, at.head_dim).transpose(1, 2) for z in (q, k, v))
-        q, k = _apply_rope(q, cos, sin), _apply_rope(k, cos, sin)
-        v = v.contiguous()               # a copy of one third, so the 3x-wide qkv output can be freed
-    y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        y = _sdpa(q, k, v, win)
     del q, k, v
+    x0, orec = x, (_OutputRecipe("resid") if "resid" in sites else None)
     if fuse:
-        x = x + layer(at.o, y, pre="merge_heads")
+        x = x + (layer(at.o, y, pre="merge_heads") if orec is None else
+                 layer(at.o, y, pre="merge_heads", recipe=("fill", orec)))
     else:
         x = x + layer(at.o, y.transpose(1, 2).reshape(bsz, t, c))
     del y
-    g, u = layer(ff.gate_up, x).split(ff.ffn_dim, dim=-1)
+    unsplit = ff.act == "relu2" and fuse and (_CFG["ffn_unsplit"] or (
+        _CFG["fused_ffn_bwd"] and fast and x.is_cuda and torch.is_grad_enabled() and _CFG["int_mm"]
+        and torch.is_autocast_enabled("cuda") and _FK.available(x.device)))
+    rec = _OutputRecipe("ffn") if ("ffn" in sites and ff.act == "relu2") else None
+    if orec is not None and orec.codes is not None and x.dtype == x0.dtype:
+        gu = layer(ff.gate_up, x, recipe=("resid", x0, orec, rec))
+    else:
+        gu = layer(ff.gate_up, x) if rec is None else layer(ff.gate_up, x, recipe=("fill", rec))
+    del x0
+    if unsplit:
+        # the unsplit output: the down layer's backward returns one gradient for it (no SplitBackward concat, G4)
+        assert gu.shape[-1] == 2 * ff.ffn_dim
+        return x + (layer(ff.down, gu, pre="relu2_gate") if rec is None
+                    else layer(ff.down, gu, pre="relu2_gate", recipe=("use", rec)))
+    g, u = gu.split(ff.ffn_dim, dim=-1)
+    del gu
     if ff.act != "relu2":
         x = x + layer(ff.down, F.silu(g) * u)            # SwiGLU arm: plain autograd for the nonlinearity
     elif fuse:
-        x = x + layer(ff.down, (g, u), pre="relu2_gate")
+        x = x + (layer(ff.down, (g, u), pre="relu2_gate") if rec is None
+                 else layer(ff.down, (g, u), pre="relu2_gate", recipe=("use", rec)))
     else:
         x = x + layer(ff.down, relu2_gate(g, u))
     return x
+
+
+class _AttnRebuildFn(torch.autograd.Function):
+    """Causal attention that keeps neither q, k, v nor anything of its own (L4 of the low-bit plan). inputs: q, k, v,
+    split, rec. The qkv layer's record `rec` (_OutputRecipe) rebuilds that layer's output bit for bit from the codes
+    it keeps anyway; `split(qkv_out)` gives q, k, v again by the very operations the forward ran (split into heads,
+    rotary step), and backward reruns the attention forward from them to take its gradient. The attention output
+    is the o layer's input, which that layer keeps."""
+
+    @staticmethod
+    def forward(ctx, q, k, v, split, rec, window=0):
+        dev = q.device.type
+        ctx.split, ctx.rec, ctx.window = split, rec, window
+        ctx.amp = (torch.is_autocast_enabled(dev), torch.get_autocast_dtype(dev))
+        return _sdpa(q, k, v, window)
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, dy):
+        enabled, dtype = ctx.amp
+        dev = dy.device.type
+        amp = torch.autocast(dev, dtype=dtype) if enabled else torch.autocast(dev, enabled=False)
+        with torch.no_grad(), amp:
+            q, k, v = ctx.split(ctx.rec.rebuild())
+        q, k, v = (z.detach().requires_grad_() for z in (q, k, v))
+        with torch.enable_grad(), amp:
+            y = _sdpa(q, k, v, ctx.window)
+        dq, dk, dv = torch.autograd.grad(y, (q, k, v), dy)
+        return dq, dk, dv, None, None, None
+
+
+_ATTN = {"default": None, "cudnn": "CUDNN_ATTENTION", "efficient": "EFFICIENT_ATTENTION", "math": "MATH"}
+_ATTN_FAILED = set()
+
+
+def _sdpa(q, k, v, window=0):
+    """Causal attention with the kernel _CFG["attn"] names (see configure). The forward and the rebuild's replay
+    both come here, so they run the same kernel. Grouped kv heads or a window: tbt.model.attend (FlexAttention)."""
+    if callable(window):  # The packed attention policy is also replayed in backward.
+        return window(q, k, v)
+    if window or k.shape[1] != q.shape[1]:
+        return attend(q, k, v, window)
+    name = _ATTN.get(_CFG["attn"])
+    if name is None or not q.is_cuda or name in _ATTN_FAILED:
+        return F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    try:
+        with sdpa_kernel([getattr(SDPBackend, name)]):
+            return F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    except RuntimeError as e:                            # the kernel does not take these inputs: PyTorch's choice
+        _ATTN_FAILED.add(name)
+        warnings.warn(f"tbt.lean: attention kernel {name} unavailable ({str(e).splitlines()[0][:120]}); "
+                      "using PyTorch's choice", stacklevel=2)
+        return F.scaled_dot_product_attention(q, k, v, is_causal=True)
+
+
+def _split_heads_rope(y, cos, sin, n_heads, fast, n_kv=None):
+    """The qkv output -> q, k (rotated), v, as _block_forward forms them (fast: _SplitRopeFn, else eager lines)."""
+    if fast:
+        return _SplitRopeFn.apply(y, cos, sin, n_heads, n_kv)
+    q, k, v = _qkv_split(y, n_heads, n_kv or n_heads)
+    return _apply_rope(q, cos, sin), _apply_rope(k, cos, sin), v.contiguous()
 
 
 class _RecomputeBlockFn(torch.autograd.Function):
@@ -1052,10 +1750,12 @@ def _block_params(blk, latents):
 
 
 def lean_forward(model: TernaryLM, idx, targets=None, *, chunk=1024, pack=False, fuse=False, ste_arith=None,
-                 on_weight_grad=None, ternary_source=None, recompute=None, on_embed_grad=None, fast=None):
+                 on_weight_grad=None, ternary_source=None, recompute=None, on_embed_grad=None, fast=None,
+                 reduction="mean", weight_grad_sink=None):
     """TernaryLM.forward (training path) through the lean pieces, on the model's own parameters.
 
-    Returns the mean loss (or the logits if targets is None; the lean path never builds logits otherwise).
+    Returns the loss, the mean or the sum over valid targets (see `reduction`), or the logits if targets is None
+    (the lean path never builds logits otherwise).
     pack            two 4-bit activation codes per byte (when act_bits <= 4).
     fuse            keep less by recomputing two cheap tensors in backward: the FFN product relu(gate)^2 * up
                     (the down layer's input) and the head-merged copy of the attention output (o's input).
@@ -1067,42 +1767,63 @@ def lean_forward(model: TernaryLM, idx, targets=None, *, chunk=1024, pack=False,
                     time when backward reaches it (see _RecomputeBlockFn). One block's values exist at a time.
                     Costs one extra forward of every block per backward pass. `ternary_source` is called again
                     for each layer of a block when that block is rebuilt, and must return what it returned in
-                    the forward pass; `on_weight_grad` still fires once per layer per backward pass, last
+                    the forward pass; `on_weight_grad` still fires once per layer use per backward pass, last
                     layer first. `pack` and `fuse` then only shrink the one block that is alive.
+    A looped core (Config.loop_iters > 1) runs its blocks several times: `on_weight_grad` then fires once per use of
+    a layer, and the caller must sum those gradients before it changes the weight (RealTrainer does).
     on_embed_grad   callback(grad) -> None for the head's fp32 gradient of the embedding, see `chunked_ce`.
     fast            run the arithmetic of the layers, the final norm and the head through torch.compile.
+    reduction       of the loss over valid targets: "mean" or "sum" (see chunked_ce).
+    weight_grad_sink  optional callable(layer) -> a GradAccumulator or None, asked in each layer's backward. When it
+                    returns a sum that can take the gradient in the matmul (GradAccumulator.can_add_matmul: CUDA,
+                    bf16, `in` a multiple of 128, activation codes kept), the weight gradient is added into it
+                    inside the weight-gradient kernel and never formed; on_weight_grad(layer, None) then follows.
+                    Otherwise on_weight_grad gets the gradient as usual. Needs on_weight_grad (it is the
+                    callback that carries the sink). The kernel sums fp32 products: the result is not rounded per
+                    element to bf16 as the GEMM output of the other path is, so the two differ in the last bits.
     `recompute` and `fast` default to the module settings (see configure(); both off unless set).
     """
     cfg = model.cfg
     assert cfg.quant == "ternary", "lean_forward covers the ternary model only"
+    if weight_grad_sink is not None and on_weight_grad is None:
+        raise ValueError("weight_grad_sink needs on_weight_grad: the sink is asked on behalf of that callback")
     bsz, t = idx.shape
     if recompute is None:
         recompute = _CFG["recompute"]
     if fast is None:
         fast = _CFG["fast"]
 
-    def layer(m, x, pre=None):
+    def layer(m, x, pre=None, recipe=None):
         tern = scale = None
         if ternary_source is not None:
             tern, scale = ternary_source(m)
         cb = None if on_weight_grad is None else partial(on_weight_grad, m)
+        if cb is not None and weight_grad_sink is not None:
+            cb.dw_sink = partial(weight_grad_sink, m)
         return lean_layer(m, x, tern=tern, scale=scale, on_weight_grad=cb, pack=pack, ste_arith=ste_arith, pre=pre,
-                          fast=fast)
+                          fast=fast, recipe=recipe)
 
     x = model.embed(idx)
-    cos, sin = model.rope_cos[:t], model.rope_sin[:t]
-    for blk in model.blocks:
+    cos, sin = model.rope(t)
+    for bi in cfg.block_order():                         # a looped core appears several times (Config.block_order)
+        blk = model.blocks[bi]
         if recompute and torch.is_grad_enabled():
             params = _block_params(blk, latents=ternary_source is None and on_weight_grad is None)
-            x = _RecomputeBlockFn.apply(x, partial(_block_forward, blk, cos=cos, sin=sin, layer=layer, fuse=fuse, fast=fast),
-                                        *params)
+            x = _RecomputeBlockFn.apply(x, partial(_block_forward, blk, cos=cos, sin=sin, layer=layer, fuse=fuse, fast=fast,
+                                                   bi=bi), *params)
         else:
-            x = _block_forward(blk, x, cos, sin, layer, fuse, fast)
-    x = lean_rmsnorm(x, model.norm.weight, model.norm.eps, fast=fast)
+            x = _block_forward(blk, x, cos, sin, layer, fuse, fast, bi)
+    # K4: the final norm gives the head's matmul dtype (the autocast dtype; the head casts to it anyway), so no fp32
+    # [tokens, d] output is written and re-read chunk by chunk. Same forward bits. Its gradient then arrives in that
+    # dtype: the same values as before when the loss is not scaled (backward(gradient=1)); a scaled loss rounds h's
+    # gradient once more, to that dtype.
+    dev = x.device.type
+    hd = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) and x.dtype == torch.float32 else None
+    x = lean_rmsnorm(x, model.norm.weight, model.norm.eps, fast=fast, out_dtype=hd)
     w = model.embed.weight if model.lm_head is None else model.lm_head.weight
     if targets is None:
         return F.linear(x, w)
-    return chunked_ce(x, w, targets, chunk, on_embed_grad=on_embed_grad, fast=fast)
+    return chunked_ce(x, w, targets, chunk, on_embed_grad=on_embed_grad, fast=fast, reduction=reduction)
 
 
 # ----------------------------------------------------------------------------

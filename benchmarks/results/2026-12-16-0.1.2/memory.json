@@ -1,0 +1,2632 @@
+{
+ "group": "memory",
+ "started": "2026-12-16 11:10:51",
+ "runs": [
+  {
+   "name": "490M_b8",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "8"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 37.6,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\n[eval] step     0  val 11.1253  ppl 67868.88  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2260 MB (cuda_max_allocated)\nstep     0  loss 11.1240  lr 2.00e-04  wd 0.10  gnorm 12.89  0.7k tok/s  passes 2  peak 5614 MB\nstep     5  loss 7.8468  lr 1.00e-03  wd 0.10  gnorm 5.16  7.9k tok/s  passes 1  peak 5614 MB\nstep    10  loss 6.2992  lr 7.93e-04  wd 0.10  gnorm 3.17  8.6k tok/s  passes 1  peak 5614 MB\nstep    15  loss 6.8017  lr 4.57e-04  wd 0.10  gnorm 3.16  9.7k tok/s  passes 1  peak 5614 MB\nstep    20  loss 6.6716  lr 1.22e-04  wd 0.00  gnorm 3.05  9.8k tok/s  passes 1  peak 5614 MB\nstep    25  loss 6.2922  lr 6.60e-05  wd 0.00  gnorm 2.66  10.2k tok/s  passes 1  peak 5614 MB\n[eval] step    30  val 6.2136  ppl   499.49  A4  zeros 0.282  dead 0.002 (L1 0.00)  state 1008.8 MB  peak 5614 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b8\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 3 exact two-pass steps (3 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 27 one-pass lagged steps, 1 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 6.2136  -> runs\\bench-0.1.2\\490M_b8\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.125332832336426,
+     "val_ppl": 67868.87626118636,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2370024960,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.12402057647705,
+     "lr": 0.0002,
+     "gnorm": 12.891317367553711,
+     "clip_frac": 1.0,
+     "two_pass_frac": 1.0,
+     "tok_per_s": 720.9955469892063,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.8468098640441895,
+     "lr": 0.001,
+     "gnorm": 5.163654327392578,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.4,
+     "tok_per_s": 7949.257344186386,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.299182891845703,
+     "lr": 0.0007927050983124842,
+     "gnorm": 3.1678578853607178,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 8570.677560937307,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.801702499389648,
+     "lr": 0.0004572949016875158,
+     "gnorm": 3.155942440032959,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9684.037472103524,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.67156457901001,
+     "lr": 0.000122,
+     "gnorm": 3.049237012863159,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9822.759150877835,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.292242527008057,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 2.656036853790283,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 10203.000350046092,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 6.213579416275024,
+     "val_ppl": 499.4859233824681,
+     "act_bits": 4,
+     "tokens": 122880,
+     "zero_frac": 0.2823724403977394,
+     "dead": [
+      0.0,
+      0.0,
+      0.0003,
+      0.0003,
+      0.0008,
+      0.001,
+      0.001,
+      0.0018,
+      0.0013,
+      0.0018,
+      0.0018,
+      0.0021,
+      0.0042,
+      0.0034,
+      0.0034,
+      0.0034,
+      0.0034,
+      0.0042,
+      0.0044,
+      0.0036
+     ],
+     "lat_edge": 0.0832186951301992,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014653,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014655,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014655,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014647,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 5886390272,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 3,
+     "clip_missed": 0,
+     "lagged_steps": 27,
+     "lag_spikes": 1
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 6.213579416275024,
+    "best_val": 6.213579416275024,
+    "tok_per_s_median": 9684.037472103524,
+    "peak_alloc_gib": 5.482128143310547,
+    "tokens": 122880
+   }
+  },
+  {
+   "name": "490M_b2x4_32bit",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "2",
+    "--accum",
+    "4",
+    "--accum_bits",
+    "32"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 40.9,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\ngradient sums: 4 micro-batch(es) of 2 sequences, 32-bit, up to 1865.0 MB stored during a step (plus up to 8 MB of workspace per add)\n[eval] step     0  val 11.1131  ppl 67040.42  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2019 MB (cuda_max_allocated)\nstep     0  loss 11.1257  lr 2.00e-04  wd 0.10  gnorm 12.90  0.5k tok/s  passes 1  peak 4301 MB\nstep     5  loss 7.1891  lr 1.00e-03  wd 0.10  gnorm 4.12  8.0k tok/s  passes 1  peak 4304 MB\nstep    10  loss 6.2263  lr 7.93e-04  wd 0.10  gnorm 3.25  8.2k tok/s  passes 1  peak 4304 MB\nstep    15  loss 6.2477  lr 4.57e-04  wd 0.10  gnorm 1.62  8.1k tok/s  passes 1  peak 4304 MB\nstep    20  loss 6.3054  lr 1.22e-04  wd 0.00  gnorm 1.16  7.9k tok/s  passes 1  peak 4304 MB\nstep    25  loss 6.0904  lr 6.60e-05  wd 0.00  gnorm 0.80  7.9k tok/s  passes 1  peak 4304 MB\n[eval] step    30  val 5.9784  ppl   394.79  A4  zeros 0.283  dead 0.007 (L1 0.01)  state 1008.8 MB  peak 4304 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b2x4_32bit\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.9784  -> runs\\bench-0.1.2\\490M_b2x4_32bit\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.113050937652588,
+     "val_ppl": 67040.41581666317,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2117124096,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.125673294067383,
+     "lr": 0.0002,
+     "gnorm": 12.900168418884277,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 479.83843315000786,
+     "peak_mem": 4509959680,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.189124584197998,
+     "lr": 0.001,
+     "gnorm": 4.115886688232422,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 8010.0529291984,
+     "peak_mem": 4512882688,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.226318359375,
+     "lr": 0.0007927050983124842,
+     "gnorm": 3.2482545375823975,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 8184.940325446099,
+     "peak_mem": 4512882688,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.247690200805664,
+     "lr": 0.0004572949016875158,
+     "gnorm": 1.6209228038787842,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 8127.832388684584,
+     "peak_mem": 4512882688,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.305386543273926,
+     "lr": 0.000122,
+     "gnorm": 1.1551477909088135,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7878.710332333562,
+     "peak_mem": 4512882688,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.090363025665283,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.7974402904510498,
+     "clip_frac": 0.6,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7882.956873982384,
+     "peak_mem": 4512882688,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.9783616065979,
+     "val_ppl": 394.7930117222788,
+     "act_bits": 4,
+     "tokens": 122880,
+     "zero_frac": 0.28256510831415654,
+     "dead": [
+      0.0023,
+      0.0068,
+      0.0068,
+      0.0049,
+      0.0052,
+      0.0055,
+      0.0068,
+      0.0057,
+      0.0076,
+      0.0078,
+      0.0094,
+      0.0042,
+      0.0052,
+      0.0073,
+      0.007,
+      0.0089,
+      0.0078,
+      0.0086,
+      0.0086,
+      0.0052
+     ],
+     "lat_edge": 0.08343767430633306,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014655,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014652,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014653,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.01464,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 4512882688,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.9783616065979,
+    "best_val": 5.9783616065979,
+    "tok_per_s_median": 8010.0529291984,
+    "peak_alloc_gib": 4.202949523925781,
+    "tokens": 122880
+   }
+  },
+  {
+   "name": "490M_b2x4_16bit",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "2",
+    "--accum",
+    "4",
+    "--accum_bits",
+    "16"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 38.7,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\ngradient sums: 4 micro-batch(es) of 2 sequences, 16-bit, up to 932.5 MB stored during a step (plus up to 64 MB of workspace per add)\n[eval] step     0  val 11.1131  ppl 67040.42  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2019 MB (cuda_max_allocated)\nstep     0  loss 11.1257  lr 2.00e-04  wd 0.10  gnorm 12.90  0.6k tok/s  passes 1  peak 3376 MB\nstep     5  loss 7.3220  lr 1.00e-03  wd 0.10  gnorm 4.45  8.1k tok/s  passes 1  peak 3376 MB\nstep    10  loss 6.3400  lr 7.93e-04  wd 0.10  gnorm 2.43  8.2k tok/s  passes 1  peak 3376 MB\nstep    15  loss 6.2844  lr 4.57e-04  wd 0.10  gnorm 2.51  7.8k tok/s  passes 1  peak 3376 MB\nstep    20  loss 6.3145  lr 1.22e-04  wd 0.00  gnorm 1.38  7.3k tok/s  passes 1  peak 3376 MB\nstep    25  loss 6.1026  lr 6.60e-05  wd 0.00  gnorm 0.89  7.6k tok/s  passes 1  peak 3376 MB\n[eval] step    30  val 5.9874  ppl   398.39  A4  zeros 0.282  dead 0.006 (L1 0.01)  state 1008.8 MB  peak 3376 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b2x4_16bit\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.9874  -> runs\\bench-0.1.2\\490M_b2x4_16bit\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.113050937652588,
+     "val_ppl": 67040.41581666317,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2117124096,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.125673294067383,
+     "lr": 0.0002,
+     "gnorm": 12.900701522827148,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 582.3263691073472,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.321998596191406,
+     "lr": 0.001,
+     "gnorm": 4.4485392570495605,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 8131.261428647725,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.339999675750732,
+     "lr": 0.0007927050983124842,
+     "gnorm": 2.428415536880493,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 8185.981993396403,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.284414291381836,
+     "lr": 0.0004572949016875158,
+     "gnorm": 2.5125975608825684,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7751.783354692914,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.314541816711426,
+     "lr": 0.000122,
+     "gnorm": 1.3796194791793823,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7298.2657603185635,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.102598190307617,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.8908931612968445,
+     "clip_frac": 0.4,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7598.262357649791,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.987442493438721,
+     "val_ppl": 398.394409582169,
+     "act_bits": 4,
+     "tokens": 122880,
+     "zero_frac": 0.2824593339115381,
+     "dead": [
+      0.0016,
+      0.0094,
+      0.0078,
+      0.0062,
+      0.0073,
+      0.006,
+      0.0062,
+      0.0055,
+      0.0044,
+      0.0055,
+      0.0049,
+      0.0044,
+      0.006,
+      0.0044,
+      0.0062,
+      0.0076,
+      0.0057,
+      0.0062,
+      0.0068,
+      0.007
+     ],
+     "lat_edge": 0.08423724370077253,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014657,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014657,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014655,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014643,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 3540420096,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.987442493438721,
+    "best_val": 5.987442493438721,
+    "tok_per_s_median": 7751.783354692914,
+    "peak_alloc_gib": 3.2972731590270996,
+    "tokens": 122880
+   }
+  },
+  {
+   "name": "490M_b2x4_8bit",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "2",
+    "--accum",
+    "4",
+    "--accum_bits",
+    "8"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 40.8,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\ngradient sums: 4 micro-batch(es) of 2 sequences, 8-bit, up to 473.5 MB stored during a step (plus up to 64 MB of workspace per add)\n[eval] step     0  val 11.1131  ppl 67040.42  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2019 MB (cuda_max_allocated)\nstep     0  loss 11.1257  lr 2.00e-04  wd 0.10  gnorm 12.90  0.5k tok/s  passes 1  peak 3252 MB\nstep     5  loss 7.2705  lr 1.00e-03  wd 0.10  gnorm 4.31  7.4k tok/s  passes 1  peak 3252 MB\nstep    10  loss 6.2641  lr 7.93e-04  wd 0.10  gnorm 2.02  6.5k tok/s  passes 1  peak 3252 MB\nstep    15  loss 6.2934  lr 4.57e-04  wd 0.10  gnorm 1.66  6.7k tok/s  passes 1  peak 3252 MB\nstep    20  loss 6.3304  lr 1.22e-04  wd 0.00  gnorm 1.27  6.9k tok/s  passes 1  peak 3252 MB\nstep    25  loss 6.1149  lr 6.60e-05  wd 0.00  gnorm 0.97  7.2k tok/s  passes 1  peak 3252 MB\n[eval] step    30  val 5.9849  ppl   397.38  A4  zeros 0.282  dead 0.007 (L1 0.02)  state 1008.8 MB  peak 3252 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b2x4_8bit\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.9849  -> runs\\bench-0.1.2\\490M_b2x4_8bit\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.113050937652588,
+     "val_ppl": 67040.41581666317,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2117124096,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.125673294067383,
+     "lr": 0.0002,
+     "gnorm": 12.901642799377441,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 534.7651810322984,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.270464897155762,
+     "lr": 0.001,
+     "gnorm": 4.312952995300293,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7401.7990345481,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.264089107513428,
+     "lr": 0.0007927050983124842,
+     "gnorm": 2.0236763954162598,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 6454.678590995977,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.293390274047852,
+     "lr": 0.0004572949016875158,
+     "gnorm": 1.6626683473587036,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 6714.527345562995,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.33036994934082,
+     "lr": 0.000122,
+     "gnorm": 1.2723252773284912,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 6857.088597384396,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.114940643310547,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.9658759236335754,
+     "clip_frac": 0.4,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7163.431020515283,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.984895944595337,
+     "val_ppl": 397.3811694395579,
+     "act_bits": 4,
+     "tokens": 122880,
+     "zero_frac": 0.28245970569550993,
+     "dead": [
+      0.0031,
+      0.0211,
+      0.0164,
+      0.0096,
+      0.0094,
+      0.0073,
+      0.0086,
+      0.0086,
+      0.0065,
+      0.0042,
+      0.0044,
+      0.0065,
+      0.0052,
+      0.0049,
+      0.0039,
+      0.0062,
+      0.0039,
+      0.006,
+      0.0052,
+      0.0042
+     ],
+     "lat_edge": 0.08406515959650278,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014657,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014656,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014654,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014642,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.984895944595337,
+    "best_val": 5.984895944595337,
+    "tok_per_s_median": 6857.088597384396,
+    "peak_alloc_gib": 3.1758551597595215,
+    "tokens": 122880
+   }
+  },
+  {
+   "name": "490M_b2x4_4bit",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "2",
+    "--accum",
+    "4",
+    "--accum_bits",
+    "4"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 39.4,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\ngradient sums: 4 micro-batch(es) of 2 sequences, 4-bit, up to 240.4 MB stored during a step (plus up to 64 MB of workspace per add)\nnote: 4-bit gradient sums are experimental: on the test model they were 48% off the exact gradient on average (8 micro-batches); every micro-batch and every use of a looped layer adds rounding noise\n[eval] step     0  val 11.1131  ppl 67040.42  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2019 MB (cuda_max_allocated)\nstep     0  loss 11.1257  lr 2.00e-04  wd 0.10  gnorm 13.35  0.5k tok/s  passes 1  peak 3252 MB\nstep     5  loss 7.2203  lr 1.00e-03  wd 0.10  gnorm 4.28  7.8k tok/s  passes 1  peak 3252 MB\nstep    10  loss 6.2391  lr 7.93e-04  wd 0.10  gnorm 2.40  7.7k tok/s  passes 1  peak 3252 MB\nstep    15  loss 6.2673  lr 4.57e-04  wd 0.10  gnorm 1.37  7.8k tok/s  passes 1  peak 3252 MB\nstep    20  loss 6.3141  lr 1.22e-04  wd 0.00  gnorm 1.12  7.7k tok/s  passes 1  peak 3252 MB\nstep    25  loss 6.1003  lr 6.60e-05  wd 0.00  gnorm 0.85  7.5k tok/s  passes 1  peak 3252 MB\n[eval] step    30  val 5.9842  ppl   397.11  A4  zeros 0.282  dead 0.007 (L1 0.01)  state 1008.8 MB  peak 3252 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b2x4_4bit\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.9842  -> runs\\bench-0.1.2\\490M_b2x4_4bit\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.113050937652588,
+     "val_ppl": 67040.41581666317,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2117124096,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.125673294067383,
+     "lr": 0.0002,
+     "gnorm": 13.345293998718262,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 542.9782316234521,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.220298767089844,
+     "lr": 0.001,
+     "gnorm": 4.2796783447265625,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7836.235533567272,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.239110469818115,
+     "lr": 0.0007927050983124842,
+     "gnorm": 2.3980112075805664,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7676.697964544266,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.267253875732422,
+     "lr": 0.0004572949016875158,
+     "gnorm": 1.3737812042236328,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7750.7565597347575,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.314093589782715,
+     "lr": 0.000122,
+     "gnorm": 1.1157983541488647,
+     "clip_frac": 0.8,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7668.11729369825,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.100279808044434,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.8512241244316101,
+     "clip_frac": 0.6,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7541.7197402807815,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.98421311378479,
+     "val_ppl": 397.10991795350884,
+     "act_bits": 4,
+     "tokens": 122880,
+     "zero_frac": 0.28247733004391196,
+     "dead": [
+      0.0036,
+      0.007,
+      0.0094,
+      0.0083,
+      0.0076,
+      0.0047,
+      0.0062,
+      0.0065,
+      0.0057,
+      0.0055,
+      0.0078,
+      0.0062,
+      0.0065,
+      0.0062,
+      0.0068,
+      0.0039,
+      0.007,
+      0.0068,
+      0.0065,
+      0.0096
+     ],
+     "lat_edge": 0.08355292119085789,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014656,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014652,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014654,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014641,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 3410048512,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.98421311378479,
+    "best_val": 5.98421311378479,
+    "tok_per_s_median": 7676.697964544266,
+    "peak_alloc_gib": 3.1758551597595215,
+    "tokens": 122880
+   }
+  },
+  {
+   "name": "490M_b2",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "2"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 26.2,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\n[eval] step     0  val 11.1131  ppl 67040.42  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2019 MB (cuda_max_allocated)\nstep     0  loss 11.1076  lr 2.00e-04  wd 0.10  gnorm 23.13  0.2k tok/s  passes 2  peak 3252 MB\nstep     5  loss 7.8174  lr 1.00e-03  wd 0.10  gnorm 5.69  6.0k tok/s  passes 1  peak 3252 MB\nstep    10  loss 7.4562  lr 7.93e-04  wd 0.10  gnorm 4.48  7.2k tok/s  passes 1  peak 3252 MB\nstep    15  loss 7.0462  lr 4.57e-04  wd 0.10  gnorm 3.29  7.1k tok/s  passes 1  peak 3252 MB\nstep    20  loss 6.8616  lr 1.22e-04  wd 0.00  gnorm 2.76  7.0k tok/s  passes 1  peak 3252 MB\nstep    25  loss 6.5619  lr 6.60e-05  wd 0.00  gnorm 2.38  7.0k tok/s  passes 1  peak 3252 MB\n[eval] step    30  val 6.2461  ppl   515.99  A4  zeros 0.282  dead 0.004 (L1 0.01)  state 1008.8 MB  peak 3252 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b2\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 3 exact two-pass steps (3 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 27 one-pass lagged steps, 2 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 6.2461  -> runs\\bench-0.1.2\\490M_b2\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.113050937652588,
+     "val_ppl": 67040.41581666317,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2117124096,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.107596397399902,
+     "lr": 0.0002,
+     "gnorm": 23.126750946044922,
+     "clip_frac": 1.0,
+     "two_pass_frac": 1.0,
+     "tok_per_s": 187.42242171303204,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.817371368408203,
+     "lr": 0.001,
+     "gnorm": 5.6921491622924805,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.4,
+     "tok_per_s": 5998.545118192838,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 7.456178188323975,
+     "lr": 0.0007927050983124842,
+     "gnorm": 4.4765520095825195,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7164.870527960143,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 7.046241760253906,
+     "lr": 0.0004572949016875158,
+     "gnorm": 3.2907874584198,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7146.788475132916,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.861581325531006,
+     "lr": 0.000122,
+     "gnorm": 2.759467840194702,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7018.321107490874,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.561882019042969,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 2.3752756118774414,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 6956.709834968405,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 6.246079921722412,
+     "val_ppl": 515.9861488061881,
+     "act_bits": 4,
+     "tokens": 30720,
+     "zero_frac": 0.2823418006300926,
+     "dead": [
+      0.0,
+      0.0073,
+      0.0044,
+      0.0034,
+      0.0047,
+      0.0034,
+      0.0013,
+      0.0023,
+      0.0034,
+      0.0021,
+      0.0044,
+      0.0052,
+      0.0029,
+      0.0042,
+      0.0034,
+      0.0031,
+      0.0039,
+      0.0047,
+      0.0034,
+      0.0049
+     ],
+     "lat_edge": 0.08131421534344555,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014655,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014654,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014656,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014646,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 3410048000,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 3,
+     "clip_missed": 0,
+     "lagged_steps": 27,
+     "lag_spikes": 2
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 6.246079921722412,
+    "best_val": 6.246079921722412,
+    "tok_per_s_median": 7018.321107490874,
+    "peak_alloc_gib": 3.1758546829223633,
+    "tokens": 30720
+   }
+  },
+  {
+   "name": "490M_b8x8_8bit",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "8",
+    "--accum",
+    "8",
+    "--accum_bits",
+    "8"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 129.0,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute off\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\ngradient sums: 8 micro-batch(es) of 8 sequences, 8-bit, up to 473.5 MB stored during a step (plus up to 64 MB of workspace per add)\n[eval] step     0  val 11.1253  ppl 67868.88  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2260 MB (cuda_max_allocated)\nstep     0  loss 11.1319  lr 2.00e-04  wd 0.10  gnorm 8.11  3.4k tok/s  passes 1  peak 5614 MB\nstep     5  loss 6.7368  lr 1.00e-03  wd 0.10  gnorm 3.05  9.6k tok/s  passes 1  peak 5614 MB\nstep    10  loss 6.0670  lr 7.93e-04  wd 0.10  gnorm 1.98  9.6k tok/s  passes 1  peak 5614 MB\nstep    15  loss 5.9669  lr 4.57e-04  wd 0.10  gnorm 1.30  9.5k tok/s  passes 1  peak 5614 MB\nstep    20  loss 5.9208  lr 1.22e-04  wd 0.00  gnorm 0.65  9.4k tok/s  passes 1  peak 5614 MB\nstep    25  loss 5.9491  lr 6.60e-05  wd 0.00  gnorm 0.61  9.3k tok/s  passes 1  peak 5614 MB\n[eval] step    30  val 5.8964  ppl   363.72  A4  zeros 0.283  dead 0.540 (L1 0.43)  state 1008.8 MB  peak 5614 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b8x8_8bit\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.8964  -> runs\\bench-0.1.2\\490M_b8x8_8bit\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.125332832336426,
+     "val_ppl": 67868.87626118636,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2370024960,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.13190746307373,
+     "lr": 0.0002,
+     "gnorm": 8.111472129821777,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3432.5747023392987,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 6.736819744110107,
+     "lr": 0.001,
+     "gnorm": 3.0459258556365967,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9558.483529547877,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.0669965744018555,
+     "lr": 0.0007927050983124842,
+     "gnorm": 1.9787354469299316,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9558.217093997442,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 5.966867923736572,
+     "lr": 0.0004572949016875158,
+     "gnorm": 1.3007850646972656,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9464.415300340921,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 5.920767784118652,
+     "lr": 0.000122,
+     "gnorm": 0.6459170579910278,
+     "clip_frac": 0.2,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9422.919509091038,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 5.94911003112793,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.6075989007949829,
+     "clip_frac": 0.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 9288.632800822168,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.8963823318481445,
+     "val_ppl": 363.7192692837741,
+     "act_bits": 4,
+     "tokens": 983040,
+     "zero_frac": 0.28277240693569183,
+     "dead": [
+      0.0458,
+      0.4268,
+      0.5167,
+      0.5417,
+      0.5492,
+      0.5581,
+      0.5602,
+      0.569,
+      0.569,
+      0.5768,
+      0.5701,
+      0.5687,
+      0.5859,
+      0.5852,
+      0.5859,
+      0.5961,
+      0.5953,
+      0.606,
+      0.5958,
+      0.6016
+     ],
+     "lat_edge": 0.08564685033634305,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014651,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014657,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014648,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014637,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 5886390784,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.8963823318481445,
+    "best_val": 5.8963823318481445,
+    "tok_per_s_median": 9464.415300340921,
+    "peak_alloc_gib": 5.482128620147705,
+    "tokens": 983040
+   }
+  },
+  {
+   "name": "490M_b8x8_8bit_recompute",
+   "args": [
+    "--d_model",
+    "1280",
+    "--n_layers",
+    "20",
+    "--n_heads",
+    "20",
+    "--ffn_dim",
+    "3840",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "8",
+    "--accum",
+    "8",
+    "--accum_bits",
+    "8",
+    "--recompute"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 155.5,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute on\nparams: ternary=425.98M  embed/head=62.91M  other_fp=154.9K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 1008.8 MB vs 5596.8 MB for fp32 AdamW (5.55x)\ngradient sums: 8 micro-batch(es) of 8 sequences, 8-bit, up to 473.5 MB stored during a step (plus up to 64 MB of workspace per add)\n[eval] step     0  val 11.1253  ppl 67868.88  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 1008.8 MB  peak 2260 MB (cuda_max_allocated)\nstep     0  loss 11.1319  lr 2.00e-04  wd 0.10  gnorm 8.11  3.3k tok/s  passes 1  peak 2896 MB\nstep     5  loss 6.7506  lr 1.00e-03  wd 0.10  gnorm 3.12  7.6k tok/s  passes 1  peak 2896 MB\nstep    10  loss 6.0415  lr 7.93e-04  wd 0.10  gnorm 1.68  7.6k tok/s  passes 1  peak 2896 MB\nstep    15  loss 5.9595  lr 4.57e-04  wd 0.10  gnorm 0.97  7.6k tok/s  passes 1  peak 2896 MB\nstep    20  loss 5.9200  lr 1.22e-04  wd 0.00  gnorm 0.70  7.5k tok/s  passes 1  peak 2896 MB\nstep    25  loss 5.9480  lr 6.60e-05  wd 0.00  gnorm 0.54  7.7k tok/s  passes 1  peak 2896 MB\n[eval] step    30  val 5.8965  ppl   363.76  A4  zeros 0.283  dead 0.025 (L1 0.11)  state 1008.8 MB  peak 2896 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\490M_b8x8_8bit_recompute\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.8965  -> runs\\bench-0.1.2\\490M_b8x8_8bit_recompute\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.125332832336426,
+     "val_ppl": 67868.87626118636,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.28651921451091766,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14503446854650975,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014682,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014684,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 2370024960,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.13190746307373,
+     "lr": 0.0002,
+     "gnorm": 8.111562728881836,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3324.2948318777094,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 6.750584602355957,
+     "lr": 0.001,
+     "gnorm": 3.122743606567383,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7569.017553436177,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.041538715362549,
+     "lr": 0.0007927050983124842,
+     "gnorm": 1.679641842842102,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7550.055684888518,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 5.959529876708984,
+     "lr": 0.0004572949016875158,
+     "gnorm": 0.9729511141777039,
+     "clip_frac": 0.8,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7554.986470232372,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 5.920037746429443,
+     "lr": 0.000122,
+     "gnorm": 0.695017397403717,
+     "clip_frac": 0.2,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7475.38650062511,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 5.9479660987854,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.5439648032188416,
+     "clip_frac": 0.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 7670.511601109905,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.896482229232788,
+     "val_ppl": 363.75560570244636,
+     "act_bits": 4,
+     "tokens": 983040,
+     "zero_frac": 0.2827520348131657,
+     "dead": [
+      0.0404,
+      0.1128,
+      0.0437,
+      0.0302,
+      0.0245,
+      0.0174,
+      0.0206,
+      0.0211,
+      0.0156,
+      0.0159,
+      0.018,
+      0.0146,
+      0.0206,
+      0.0161,
+      0.0161,
+      0.0193,
+      0.0135,
+      0.0177,
+      0.0138,
+      0.0164
+     ],
+     "lat_edge": 0.08565426478162408,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014652,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014657,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014648,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014637,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 1057849280,
+     "peak_mem": 3036975616,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.896482229232788,
+    "best_val": 5.896482229232788,
+    "tok_per_s_median": 7554.986470232372,
+    "peak_alloc_gib": 2.828403949737549,
+    "tokens": 983040
+   }
+  },
+  {
+   "name": "1.09B_b8_recompute",
+   "args": [
+    "--d_model",
+    "1664",
+    "--n_layers",
+    "28",
+    "--n_heads",
+    "26",
+    "--ffn_dim",
+    "4992",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "8",
+    "--recompute"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 88.9,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute on\nparams: ternary=1007.88M  embed/head=81.79M  other_fp=281.2K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 2192.1 MB vs 12473.5 MB for fp32 AdamW (5.69x)\n[eval] step     0  val 11.2032  ppl 73367.90  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 2192.1 MB  peak 4140 MB (cuda_max_allocated)\nstep     0  loss 11.1686  lr 2.00e-04  wd 0.10  gnorm 14.57  0.2k tok/s  passes 2  peak 4613 MB\nstep     5  loss 8.8507  lr 1.00e-03  wd 0.10  gnorm 5.99  3.0k tok/s  passes 1  peak 4613 MB\nstep    10  loss 6.3086  lr 7.93e-04  wd 0.10  gnorm 4.37  3.8k tok/s  passes 1  peak 4613 MB\nstep    15  loss 6.6984  lr 4.57e-04  wd 0.10  gnorm 4.17  3.8k tok/s  passes 1  peak 4613 MB\nstep    20  loss 6.6922  lr 1.22e-04  wd 0.00  gnorm 3.56  3.8k tok/s  passes 1  peak 4613 MB\nstep    25  loss 6.2925  lr 6.60e-05  wd 0.00  gnorm 2.85  3.7k tok/s  passes 1  peak 4613 MB\n[eval] step    30  val 6.1805  ppl   483.22  A4  zeros 0.282  dead 0.010 (L1 0.00)  state 2192.1 MB  peak 4613 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\1.09B_b8_recompute\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 3 exact two-pass steps (3 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 27 one-pass lagged steps, 1 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 6.1805  -> runs\\bench-0.1.2\\1.09B_b8_recompute\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.20324182510376,
+     "val_ppl": 73367.90263082244,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.2865221867603915,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14502352303160088,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014683,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 2298551104,
+     "peak_mem": 4340841472,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.168588638305664,
+     "lr": 0.0002,
+     "gnorm": 14.573935508728027,
+     "clip_frac": 1.0,
+     "two_pass_frac": 1.0,
+     "tok_per_s": 187.67944469988083,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 8.850711822509766,
+     "lr": 0.001,
+     "gnorm": 5.992067337036133,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.4,
+     "tok_per_s": 3011.061268843517,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.308621883392334,
+     "lr": 0.0007927050983124842,
+     "gnorm": 4.372123718261719,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3817.6702320217014,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.6984453201293945,
+     "lr": 0.0004572949016875158,
+     "gnorm": 4.171819686889648,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3819.193985998266,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 6.6921916007995605,
+     "lr": 0.000122,
+     "gnorm": 3.5579800605773926,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3786.19070507526,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 6.2925214767456055,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 2.852677583694458,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3742.3418127924783,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 6.180475234985352,
+     "val_ppl": 483.22154557818294,
+     "act_bits": 4,
+     "tokens": 122880,
+     "zero_frac": 0.2823361818279539,
+     "dead": [
+      0.0,
+      0.0022,
+      0.0022,
+      0.0024,
+      0.0018,
+      0.0028,
+      0.0036,
+      0.005,
+      0.0074,
+      0.009,
+      0.0102,
+      0.01,
+      0.014,
+      0.0152,
+      0.0156,
+      0.0148,
+      0.0138,
+      0.0174,
+      0.0162,
+      0.0142,
+      0.0136,
+      0.0154,
+      0.0122,
+      0.0136,
+      0.016,
+      0.0124,
+      0.013,
+      0.0108
+     ],
+     "lat_edge": 0.08526726572641305,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014648,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014663,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014657,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014652,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 2298551104,
+     "peak_mem": 4837565952,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 3,
+     "clip_missed": 0,
+     "lagged_steps": 27,
+     "lag_spikes": 1
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 6.180475234985352,
+    "best_val": 6.180475234985352,
+    "tok_per_s_median": 3786.19070507526,
+    "peak_alloc_gib": 4.505334377288818,
+    "tokens": 122880
+   }
+  },
+  {
+   "name": "1.09B_b8x8_8bit_recompute",
+   "args": [
+    "--d_model",
+    "1664",
+    "--n_layers",
+    "28",
+    "--n_heads",
+    "26",
+    "--ffn_dim",
+    "4992",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "8",
+    "--accum",
+    "8",
+    "--accum_bits",
+    "8",
+    "--recompute"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 318.6,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute on\nparams: ternary=1007.88M  embed/head=81.79M  other_fp=281.2K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 2192.1 MB vs 12473.5 MB for fp32 AdamW (5.69x)\ngradient sums: 8 micro-batch(es) of 8 sequences, 8-bit, up to 1055.4 MB stored during a step (plus up to 64 MB of workspace per add)\n[eval] step     0  val 11.2032  ppl 73367.90  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 2192.1 MB  peak 4140 MB (cuda_max_allocated)\nstep     0  loss 11.1870  lr 2.00e-04  wd 0.10  gnorm 9.01  2.0k tok/s  passes 1  peak 4858 MB\nstep     5  loss 7.4154  lr 1.00e-03  wd 0.10  gnorm 4.88  3.6k tok/s  passes 1  peak 4861 MB\nstep    10  loss 6.1872  lr 7.93e-04  wd 0.10  gnorm 5.96  3.5k tok/s  passes 1  peak 4861 MB\nstep    15  loss 5.9765  lr 4.57e-04  wd 0.10  gnorm 1.20  3.6k tok/s  passes 1  peak 4861 MB\nstep    20  loss 5.9298  lr 1.22e-04  wd 0.00  gnorm 0.62  3.5k tok/s  passes 1  peak 4861 MB\nstep    25  loss 5.9580  lr 6.60e-05  wd 0.00  gnorm 0.53  3.5k tok/s  passes 1  peak 4861 MB\n[eval] step    30  val 5.9051  ppl   366.91  A4  zeros 0.283  dead 0.019 (L1 0.10)  state 2192.1 MB  peak 4861 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\1.09B_b8x8_8bit_recompute\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.9051  -> runs\\bench-0.1.2\\1.09B_b8x8_8bit_recompute\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.20324182510376,
+     "val_ppl": 73367.90263082244,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.2865221867603915,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14502352303160088,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014683,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 2298551104,
+     "peak_mem": 4340841472,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.186969757080078,
+     "lr": 0.0002,
+     "gnorm": 9.006464958190918,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 2037.618980787989,
+     "peak_mem": 5094425088,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.4154052734375,
+     "lr": 0.001,
+     "gnorm": 4.87551212310791,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3611.3506328632966,
+     "peak_mem": 5097035776,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.187206268310547,
+     "lr": 0.0007927050983124842,
+     "gnorm": 5.9636077880859375,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3545.4527157209513,
+     "peak_mem": 5097035776,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 5.976459503173828,
+     "lr": 0.0004572949016875158,
+     "gnorm": 1.1968218088150024,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3621.0709926541217,
+     "peak_mem": 5097035776,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 5.9297776222229,
+     "lr": 0.000122,
+     "gnorm": 0.6233391165733337,
+     "clip_frac": 0.4,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3526.1875328081164,
+     "peak_mem": 5097035776,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 5.9579668045043945,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 0.5316941142082214,
+     "clip_frac": 0.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3501.181986565369,
+     "peak_mem": 5097035776,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.90512228012085,
+     "val_ppl": 366.9120890990614,
+     "act_bits": 4,
+     "tokens": 983040,
+     "zero_frac": 0.28262720602963654,
+     "dead": [
+      0.0052,
+      0.1004,
+      0.0359,
+      0.0256,
+      0.0178,
+      0.0136,
+      0.0132,
+      0.0146,
+      0.0146,
+      0.0138,
+      0.0158,
+      0.0108,
+      0.015,
+      0.0164,
+      0.0122,
+      0.0178,
+      0.016,
+      0.0148,
+      0.0186,
+      0.0164,
+      0.0146,
+      0.012,
+      0.0168,
+      0.0148,
+      0.015,
+      0.0146,
+      0.0128,
+      0.0156
+     ],
+     "lat_edge": 0.08727070742419787,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014651,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014661,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014652,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014642,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 2298551104,
+     "peak_mem": 5097035776,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.90512228012085,
+    "best_val": 5.90512228012085,
+    "tok_per_s_median": 3545.4527157209513,
+    "peak_alloc_gib": 4.746984481811523,
+    "tokens": 983040
+   }
+  },
+  {
+   "name": "1.09B_b8x8_4bit_recompute",
+   "args": [
+    "--d_model",
+    "1664",
+    "--n_layers",
+    "28",
+    "--n_heads",
+    "26",
+    "--ffn_dim",
+    "4992",
+    "--seq_len",
+    "512",
+    "--act_bits",
+    "4",
+    "--fast",
+    "--clip_passes",
+    "lagged",
+    "--clip_exact_steps",
+    "3",
+    "--batch",
+    "8",
+    "--accum",
+    "8",
+    "--accum_bits",
+    "4",
+    "--recompute"
+   ],
+   "steps": 30,
+   "returncode": 0,
+   "wall_s": 309.9,
+   "stdout_tail": "speed: compiled layers on, fused optimizer kernel on, clip global/lagged, block recompute on\nparams: ternary=1007.88M  embed/head=81.79M  other_fp=281.2K  | peak lr 0.001\nreal S4: latent 8-bit midrise (sr), m 4-bit (sr), v 4-bit, bf16 block scales -> 2.0313 bytes per ternary weight; embedding fp16 + 4-bit m, v -> 3.0312 bytes per weight\ntraining state, whole model (gradient excluded): 2192.1 MB vs 12473.5 MB for fp32 AdamW (5.69x)\ngradient sums: 8 micro-batch(es) of 8 sequences, 4-bit, up to 535.8 MB stored during a step (plus up to 64 MB of workspace per add)\nnote: 4-bit gradient sums are experimental: on the test model they were 48% off the exact gradient on average (8 micro-batches); every micro-batch and every use of a looped layer adds rounding noise\n[eval] step     0  val 11.2032  ppl 73367.90  A4  zeros 0.287  dead 0.000 (L1 0.00)  state 2192.1 MB  peak 4140 MB (cuda_max_allocated)\nstep     0  loss 11.1870  lr 2.00e-04  wd 0.10  gnorm 9.43  2.3k tok/s  passes 1  peak 4613 MB\nstep     5  loss 7.7497  lr 1.00e-03  wd 0.10  gnorm 4.62  3.6k tok/s  passes 1  peak 4613 MB\nstep    10  loss 6.3133  lr 7.93e-04  wd 0.10  gnorm 7.59  3.7k tok/s  passes 1  peak 4613 MB\nstep    15  loss 6.0236  lr 4.57e-04  wd 0.10  gnorm 3.61  3.6k tok/s  passes 1  peak 4613 MB\nstep    20  loss 5.9514  lr 1.22e-04  wd 0.00  gnorm 1.57  3.6k tok/s  passes 1  peak 4613 MB\nstep    25  loss 5.9661  lr 6.60e-05  wd 0.00  gnorm 1.20  3.7k tok/s  passes 1  peak 4613 MB\n[eval] step    30  val 5.9133  ppl   369.94  A4  zeros 0.282  dead 0.012 (L1 0.02)  state 2192.1 MB  peak 4613 MB (cuda_max_allocated)\nexport (final step): runs\\bench-0.1.2\\1.09B_b8x8_4bit_recompute\\packed.pt  max |logit diff| vs the training path in eval = 0.00e+00, top-1 agreement 100.00%\nclip: 0 exact two-pass steps (0 clipped)\ncompiled lean functions: 14, fell back: 0 []\nlagged clip: 0 one-pass lagged steps, 0 spikes (norm above 1.5x the recent maximum and above the threshold)\ndone. best val loss (A4) 5.9133  -> runs\\bench-0.1.2\\1.09B_b8x8_4bit_recompute\n",
+   "stderr_tail": "",
+   "log": [
+    {
+     "step": 0,
+     "val_loss": 11.20324182510376,
+     "val_ppl": 73367.90263082244,
+     "act_bits": 4,
+     "tokens": 0,
+     "zero_frac": 0.2865221867603915,
+     "dead": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "lat_edge": 0.14502352303160088,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "o": [
+       0.014683,
+       2.18,
+       0.0
+      ],
+      "gate_up": [
+       0.014684,
+       2.18,
+       0.0
+      ],
+      "down": [
+       0.014683,
+       2.18,
+       0.0
+      ]
+     },
+     "state_bytes": 2298551104,
+     "peak_mem": 4340841472,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 0,
+     "loss": 11.186969757080078,
+     "lr": 0.0002,
+     "gnorm": 9.431339263916016,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 2279.660971670102,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 5,
+     "loss": 7.749678611755371,
+     "lr": 0.001,
+     "gnorm": 4.620058059692383,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3645.3074064966954,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 10,
+     "loss": 6.313274383544922,
+     "lr": 0.0007927050983124842,
+     "gnorm": 7.589096546173096,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3650.908523374786,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 15,
+     "loss": 6.023613929748535,
+     "lr": 0.0004572949016875158,
+     "gnorm": 3.6109414100646973,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3636.36906799674,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 20,
+     "loss": 5.951416969299316,
+     "lr": 0.000122,
+     "gnorm": 1.5722960233688354,
+     "clip_frac": 1.0,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3554.8862679829585,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 25,
+     "loss": 5.966050148010254,
+     "lr": 6.599999999999999e-05,
+     "gnorm": 1.1994677782058716,
+     "clip_frac": 0.4,
+     "two_pass_frac": 0.0,
+     "tok_per_s": 3688.4909215970724,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated"
+    },
+    {
+     "step": 30,
+     "val_loss": 5.913342475891113,
+     "val_ppl": 369.94060876070984,
+     "act_bits": 4,
+     "tokens": 983040,
+     "zero_frac": 0.282499337302787,
+     "dead": [
+      0.002,
+      0.0212,
+      0.0128,
+      0.013,
+      0.0114,
+      0.0086,
+      0.0106,
+      0.0116,
+      0.0136,
+      0.0118,
+      0.01,
+      0.0122,
+      0.0114,
+      0.0122,
+      0.0134,
+      0.0114,
+      0.0126,
+      0.0116,
+      0.0114,
+      0.0154,
+      0.012,
+      0.0136,
+      0.0112,
+      0.0116,
+      0.011,
+      0.0146,
+      0.0096,
+      0.0092
+     ],
+     "lat_edge": 0.08764335360111934,
+     "regrids": 0,
+     "wstats": {
+      "qkv": [
+       0.014652,
+       2.14,
+       0.0
+      ],
+      "o": [
+       0.014665,
+       2.14,
+       0.0
+      ],
+      "gate_up": [
+       0.014655,
+       2.14,
+       0.0
+      ],
+      "down": [
+       0.014643,
+       2.14,
+       0.0
+      ]
+     },
+     "state_bytes": 2298551104,
+     "peak_mem": 4837566464,
+     "peak_mem_kind": "cuda_max_allocated",
+     "clip_two_pass_steps": 0,
+     "clip_missed": 0,
+     "lagged_steps": 0,
+     "lag_spikes": 0
+    },
+    {
+     "step": 30,
+     "export_max_logit_diff": 0.0,
+     "export_top1_agree": 1.0
+    }
+   ],
+   "summary": {
+    "final_val": 5.913342475891113,
+    "best_val": 5.913342475891113,
+    "tok_per_s_median": 3645.3074064966954,
+    "peak_alloc_gib": 4.505334854125977,
+    "tokens": 983040
+   }
+  }
+ ],
+ "accum_kernels": true
+}

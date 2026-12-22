@@ -51,7 +51,7 @@ class Unpacked(nn.Module):
         self.norm, self.act_bits, self.use_hadamard = m.norm, m.act_bits, m.use_hadamard
         self.register_buffer("w", unpack_ternary(m.packed, m.in_features, dtype=torch.float32))
         self.register_buffer("w_scale", m.w_scale.clone())
-        self.bias = m.bias
+        self.register_buffer("bias", m.bias)                 # a buffer, so model.to(device) moves it
         if m.use_hadamard:
             self.register_buffer("h", m.h)
 
@@ -66,7 +66,7 @@ class Unpacked(nn.Module):
 
 
 def load_packed(path, device="cpu", unpack_once=True):
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=True)    # tensors, dicts and strings: no pickle needed
     assert ck.get("format", "").startswith("tbt-packed2"), "expected the file written by export.py"
     cfg = Config.from_dict(ck["cfg"])
     model = build_packed(cfg, {k: v.float() if v.is_floating_point() else v for k, v in ck["model"].items()})
@@ -81,10 +81,15 @@ def load_packed(path, device="cpu", unpack_once=True):
 UNIFORM = np.full(256, rc.TOTAL // 256, dtype=np.int64)      # the first byte has no context
 
 
+def context_of(cfg):
+    """How many earlier bytes a window restart keeps (StreamPredictor's `context`)."""
+    return cfg.seq_len // 2
+
+
 @torch.no_grad()
 def encode_stream(model, cfg, data, device="cpu", polite=True):
     """Byte-at-a-time encoder. Returns (coded bytes, count tables [n, 256] uint16, logits [n-1, 256], ideal bits, s)."""
-    pred = StreamPredictor(model, cfg.seq_len, cfg.seq_len // 2, device)
+    pred = StreamPredictor(model, cfg.seq_len, context_of(cfg), device)
     enc, tables, logs, bits, t0 = rc.Encoder(), np.zeros((len(data), 256), np.uint16), [], 0.0, time.time()
     counts, paused = UNIFORM, 0.0
     for i, s in enumerate(data):
@@ -102,7 +107,7 @@ def encode_stream(model, cfg, data, device="cpu", polite=True):
 
 @torch.no_grad()
 def decode_stream(model, cfg, blob, n, device="cpu", polite=True):
-    pred = StreamPredictor(model, cfg.seq_len, cfg.seq_len // 2, device)
+    pred = StreamPredictor(model, cfg.seq_len, context_of(cfg), device)
     dec, out, t0 = rc.Decoder(blob), bytearray(), time.time()
     counts, paused = UNIFORM, 0.0
     for i in range(n):
@@ -118,15 +123,16 @@ def decode_stream(model, cfg, blob, n, device="cpu", polite=True):
 @torch.no_grad()
 def batched_logits(model, cfg, data, device, batch=32):
     """Logits for bytes 1..n-1 from plain forward passes over overlapping windows, with exactly the context
-    the byte-at-a-time decoder has: windows start every seq_len/2 bytes, the first one supplies all of its
-    positions and later ones their second half; the last window is simply shorter. So any difference from
-    the decoder's logits is numerical (another order of operations or another device), not another context."""
+    the byte-at-a-time decoder has: windows start every seq_len - context bytes (context = seq_len // 2), the
+    first one supplies all of its positions and later ones all but their first `context`; the last window is
+    simply shorter. So any difference from the decoder's logits is numerical (another order of operations or
+    another device), not another context."""
     ids = torch.tensor(list(data), device=device)
     T, n = cfg.seq_len, len(data)
-    ctx = T // 2
+    ctx = context_of(cfg)
     los, end = [0], T - 1                                    # rows 0..end are covered so far
     while end < n - 2:
-        los.append(los[-1] + ctx)
+        los.append(los[-1] + T - ctx)                        # where StreamPredictor restarts its window
         end = los[-1] + T - 1
     out = torch.zeros(n - 1, 256)
     full = [lo for lo in los if lo + T <= n - 1]
@@ -184,6 +190,7 @@ def main():
     ap.add_argument("--slow_bytes", type=int, default=600, help="bytes for timing PackedBitLinear as it is")
     ap.add_argument("--out", default="runs/useful/enwik8_roundtrip.json")
     a = ap.parse_args()
+    (ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)       # before the long run, not after it
     torch.set_num_threads(1)
     data = np.fromfile(ROOT / "data_enwik8" / "test.bin", dtype=np.uint16)[a.offset:a.offset + a.bytes].astype(np.uint8).tobytes()
     model, cfg = load_packed(ROOT / a.packed)
@@ -205,9 +212,9 @@ def main():
         print(f"  at that speed {label} decodes in {res[f'decode_hours_{label}']:,.0f} hours")
 
     slow, _ = load_packed(ROOT / a.packed, unpack_once=False)       # PackedBitLinear as shipped: unpacks every call
-    t0 = time.time()
-    encode_stream(slow, cfg, data[:a.slow_bytes])
-    res["decode_bytes_per_s_unpacking_every_call"] = a.slow_bytes / (time.time() - t0)
+    head = data[:a.slow_bytes]
+    _, slow_s = decode_stream(slow, cfg, encode_stream(model, cfg, head)[0], len(head))   # pauses not counted
+    res["decode_bytes_per_s_unpacking_every_call"] = len(head) / slow_s
     print(f"  with PackedBitLinear unpacking its weights on every call: {res['decode_bytes_per_s_unpacking_every_call']:.0f} B/s")
 
     res["cpu_batched_encoder"] = compare("CPU encoder using batched full forwards", batched_logits(model, cfg, data, "cpu"),

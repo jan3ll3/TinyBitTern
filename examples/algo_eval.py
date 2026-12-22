@@ -28,7 +28,7 @@ from tbt import Config, TernaryLM  # noqa: E402
 
 
 def load(path, device="cuda"):
-    ck = torch.load(path, map_location=device, weights_only=False)
+    ck = torch.load(path, map_location=device, weights_only=True)     # train.py checkpoints need no pickle
     cfg = Config.from_dict(ck["cfg"])
     model = TernaryLM(cfg)
     model.load_state_dict(ck["model"])

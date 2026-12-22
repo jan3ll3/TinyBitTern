@@ -35,6 +35,94 @@ class Config:
     ffn_act: str = "relu2"    # gate activation: "relu2" (BitNet) or "silu" (SwiGLU; no hard zero, units cannot die)
     tie_embeddings: bool = True
     rope_theta: float = 10000.0
+    # Looped blocks (0.1.2): blocks loop_start .. loop_end - 1 (the core) run loop_iters times in a row with the same
+    # weights, between the blocks before them (the prelude) and the blocks after them (the coda). No loop is written
+    # loop_start = loop_end = 0 (an empty core elsewhere is refused); loop_iters = 1 runs as the plain model.
+    # Inference may run the core more or fewer times than training did.
+    loop_start: int = 0
+    loop_end: int = 0
+    loop_iters: int = 1
+    # Long context (0.1.2). n_kv_heads: key/value heads (0: = n_heads, multi-head attention; fewer:
+    # grouped-query attention, each kv head shared by n_heads / n_kv_heads query heads, never materialised per query
+    # head). window: causal sliding window in positions for every block not in global_blocks (0: every block attends
+    # to all earlier positions). global_blocks: physical block indices that keep full causal attention when window
+    # > 0, e.g. "0,6,12,18" or "0-3". rope_scale: linear position interpolation (positions / rope_scale), for
+    # extending a trained context; rope_theta is the RoPE base. Defaults reproduce the earlier model exactly.
+    n_kv_heads: int = 0
+    window: int = 0
+    global_blocks: str = ""
+    rope_scale: float = 1.0
+
+    def __post_init__(self):
+        self.check_loop()
+        self.check_attention()
+
+    @property
+    def kv_heads(self):
+        return self.n_kv_heads or self.n_heads
+
+    def check_attention(self):
+        kv = self.kv_heads
+        if kv < 1 or self.n_heads % kv:
+            raise ValueError(f"n_kv_heads = {self.n_kv_heads} must divide n_heads = {self.n_heads}")
+        if self.window < 0:
+            raise ValueError(f"window must be >= 0, not {self.window}")
+        if self.rope_scale <= 0:
+            raise ValueError(f"rope_scale must be > 0, not {self.rope_scale}")
+        bad = [i for i in self.global_set() if not 0 <= i < self.n_layers]
+        if bad:
+            raise ValueError(f"global_blocks {bad} are not blocks of a {self.n_layers}-block model")
+
+    def global_set(self):
+        out = set()
+        for part in str(self.global_blocks or "").replace(" ", "").split(","):
+            if not part:
+                continue
+            if "-" in part:
+                a, b = part.split("-")
+                out.update(range(int(a), int(b) + 1))
+            else:
+                out.add(int(part))
+        return out
+
+    def block_window(self, i):
+        """The causal window of physical block i in positions, or 0 for full causal attention."""
+        return 0 if (not self.window or i in self.global_set()) else int(self.window)
+
+    def check_loop(self):
+        """Refuse a loop setting that would not run as written, instead of training a plain model by mistake.
+        No loop: loop_iters = 1 and loop_start = loop_end = 0. A loop: 0 <= loop_start < loop_end <= n_layers and
+        loop_iters >= 1 (inference may set loop_iters = 1 on a looped model to run its core once)."""
+        n, s, e, k = self.n_layers, self.loop_start, self.loop_end, self.loop_iters
+        if int(k) != k or k < 1:
+            raise ValueError(f"loop_iters must be a whole number of at least 1, not {k}")
+        for name, v in (("loop_start", s), ("loop_end", e)):
+            if int(v) != v:
+                raise ValueError(f"{name} must be a whole number, not {v}")
+        # a whole float (2.0 from a hand-written config) would break the list arithmetic in block_order
+        self.loop_start, self.loop_end, self.loop_iters = s, e, k = int(s), int(e), int(k)
+        if (s, e) == (0, 0):
+            if k > 1:
+                raise ValueError(f"loop_iters = {k} but no looped blocks: set loop_start and loop_end")
+            return
+        if not (0 <= s < e <= n):
+            raise ValueError(f"looped blocks loop_start = {s} .. loop_end - 1 = {e - 1} are not a non-empty range "
+                             f"within the model's {n} blocks")
+
+    def block_order(self):
+        """Indices of the blocks in the order the forward pass runs them."""
+        self.check_loop()                                    # loop_iters may have been changed for inference
+        n, s, e, k = self.n_layers, self.loop_start, self.loop_end, self.loop_iters
+        if (s, e) == (0, 0):
+            return list(range(n))
+        return list(range(s)) + list(range(s, e)) * k + list(range(e, n))
+
+    def block_uses(self):
+        """{block index: how many times one forward pass runs it}."""
+        uses = {i: 0 for i in range(self.n_layers)}
+        for i in self.block_order():
+            uses[i] += 1
+        return uses
 
     def to_dict(self):
         return asdict(self)
@@ -47,9 +135,11 @@ class Config:
         return cls(**d)
 
 
-def _rope_cache(seq_len, head_dim, theta, device):
+def _rope_cache(seq_len, head_dim, theta, device, scale=1.0):
     inv = 1.0 / (theta ** (torch.arange(0, head_dim, 2, device=device).float() / head_dim))
     t = torch.arange(seq_len, device=device).float()
+    if scale != 1.0:
+        t = t / scale
     freqs = torch.outer(t, inv)
     return freqs.cos(), freqs.sin()
 
@@ -65,27 +155,95 @@ def _apply_rope(x, cos, sin):
 _ROTATE_SITES = {"all": None, "od": {"o", "down"}, "d": {"down"}}
 
 
-def _lin(cfg: Config, i, o, site):
-    """site is one of qkv / o / gate_up / down; hadamard_layers picks which sites rotate."""
+def _lin(cfg: Config, i, o, site, packed=False):
+    """site is one of qkv / o / gate_up / down; hadamard_layers picks which sites rotate. packed builds the
+    PackedBitLinear directly, with no fp32 latent weight to allocate and initialise."""
     sites = _ROTATE_SITES[cfg.hadamard_layers]
     had = cfg.hadamard and (sites is None or site in sites)
+    if packed:
+        return PackedBitLinear(i, o, act_bits=cfg.act_bits, hadamard=had, bias=cfg.bias)
     return BitLinear(i, o, act_bits=cfg.act_bits, hadamard=had, quant=cfg.quant, bias=cfg.bias)
 
 
+_FLEX = {}
+
+
+def _flex():
+    if "fn" not in _FLEX:
+        from torch.nn.attention.flex_attention import create_block_mask, flex_attention
+        _FLEX["fn"] = torch.compile(flex_attention, dynamic=False)
+        _FLEX["mask"] = create_block_mask
+        _FLEX["masks"] = {}
+    return _FLEX
+
+
+def _block_mask(t, window, device):
+    f = _flex()
+    key = (t, window, str(device))
+    m = f["masks"].get(key)
+    if m is None:
+        if window:
+            def mod(b, h, qi, ki):
+                return (qi >= ki) & (qi - ki < window)
+        else:
+            def mod(b, h, qi, ki):
+                return qi >= ki
+        m = f["masks"][key] = f["mask"](mod, None, None, t, t, device=device)
+    return m
+
+
+def attend(q, k, v, window=0):
+    """Causal self-attention, q [B, H, T, D], k and v [B, KV, T, D] (KV divides H), each position attending to
+    itself and the `window` - 1 positions before it (window 0: all earlier positions). Multi-head without a window
+    is PyTorch's SDPA, as before. Grouped heads or a window: FlexAttention on CUDA for bf16 / fp16 and T >= 128
+    (kv heads are shared, not repeated; the window skips the blocks it masks out), masked SDPA otherwise (CPU,
+    fp32, short sequences: small tests)."""
+    h, kv = q.shape[1], k.shape[1]
+    if kv == h and not window:
+        return F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    t = q.shape[2]
+    if q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and t >= 128 and not _FLEX.get("off"):
+        try:
+            f = _flex()
+            return f["fn"](q, k, v, block_mask=_block_mask(t, window, q.device), enable_gqa=kv != h)
+        except Exception as e:  # noqa: BLE001  no FlexAttention here (old torch, no Triton): the masked fallback
+            _FLEX["off"] = True
+            import warnings
+            warnings.warn(f"tbt.model.attend: FlexAttention unavailable ({str(e).splitlines()[0][:120]}); using "
+                          "masked SDPA with repeated kv heads (memory grows with T^2 and heads)", stacklevel=2)
+    i = torch.arange(t, device=q.device)
+    mask = i[:, None] >= i[None, :]
+    if window:
+        mask &= (i[:, None] - i[None, :]) < window
+    if kv != h:
+        k, v = k.repeat_interleave(h // kv, 1), v.repeat_interleave(h // kv, 1)
+    return F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+
 class Attention(nn.Module):
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, packed=False, window=0):
         super().__init__()
         self.n_heads = cfg.n_heads
+        self.n_kv_heads = cfg.kv_heads
         self.head_dim = cfg.d_model // cfg.n_heads
-        self.qkv = _lin(cfg, cfg.d_model, 3 * cfg.d_model, "qkv")
-        self.o = _lin(cfg, cfg.d_model, cfg.d_model, "o")
+        self.window = window
+        self.qkv = _lin(cfg, cfg.d_model, cfg.d_model + 2 * self.n_kv_heads * self.head_dim, "qkv", packed)
+        self.o = _lin(cfg, cfg.d_model, cfg.d_model, "o", packed)
+
+    def split(self, y):
+        """The qkv output [B, T, C + 2 KV D] -> q [B, H, T, D], k and v [B, KV, T, D] (k, q not yet rotated)."""
+        b, t, _ = y.shape
+        kvw = self.n_kv_heads * self.head_dim
+        q, k, v = y.split([y.shape[-1] - 2 * kvw, kvw, kvw], dim=-1)
+        return (q.view(b, t, self.n_heads, self.head_dim).transpose(1, 2),
+                k.view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2),
+                v.view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2))
 
     def forward(self, x, cos, sin):
         b, t, c = x.shape
-        q, k, v = self.qkv(x).split(c, dim=-1)
-        q, k, v = (z.view(b, t, self.n_heads, self.head_dim).transpose(1, 2) for z in (q, k, v))
+        q, k, v = self.split(self.qkv(x))
         q, k = _apply_rope(q, cos, sin), _apply_rope(k, cos, sin)
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        y = attend(q, k, v, self.window)
         return self.o(y.transpose(1, 2).reshape(b, t, c))
 
 
@@ -93,13 +251,13 @@ class FFN(nn.Module):
     """Gated squared-ReLU FFN (BitNet b1.58 2B4T uses ReLU^2; it gives sparse,
     low-outlier activations that suit low-bit quantization)."""
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, packed=False):
         super().__init__()
         self.ffn_dim = cfg.ffn_dim
         assert cfg.ffn_act in ("relu2", "silu"), cfg.ffn_act
         self.act = cfg.ffn_act
-        self.gate_up = _lin(cfg, cfg.d_model, 2 * cfg.ffn_dim, "gate_up")
-        self.down = _lin(cfg, cfg.ffn_dim, cfg.d_model, "down")
+        self.gate_up = _lin(cfg, cfg.d_model, 2 * cfg.ffn_dim, "gate_up", packed)
+        self.down = _lin(cfg, cfg.ffn_dim, cfg.d_model, "down", packed)
 
     def forward(self, x):
         g, u = self.gate_up(x).split(self.ffn_dim, dim=-1)
@@ -108,10 +266,10 @@ class FFN(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, packed=False, window=0):
         super().__init__()
-        self.attn = Attention(cfg)
-        self.ffn = FFN(cfg)
+        self.attn = Attention(cfg, packed, window)
+        self.ffn = FFN(cfg, packed)
 
     def forward(self, x, cos, sin):
         x = x + self.attn(x, cos, sin)
@@ -119,29 +277,40 @@ class Block(nn.Module):
 
 
 class TernaryLM(nn.Module):
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, packed=False):
+        """packed=True builds the inference model with PackedBitLinear layers (see build_packed)."""
         super().__init__()
         assert cfg.d_model % cfg.n_heads == 0
         self.cfg = cfg
         self.embed = nn.Embedding(cfg.vocab_size, cfg.d_model)
         nn.init.normal_(self.embed.weight, std=0.02)
-        self.blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_layers))
+        self.blocks = nn.ModuleList(Block(cfg, packed, cfg.block_window(i)) for i in range(cfg.n_layers))
         self.norm = RMSNorm(cfg.d_model)
         if cfg.tie_embeddings:
             self.lm_head = None
         else:
             self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
             nn.init.normal_(self.lm_head.weight, std=0.02)
-        cos, sin = _rope_cache(cfg.seq_len, cfg.d_model // cfg.n_heads, cfg.rope_theta, "cpu")
+        cos, sin = _rope_cache(cfg.seq_len, cfg.d_model // cfg.n_heads, cfg.rope_theta, "cpu", cfg.rope_scale)
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
+
+    def rope(self, t, offset=0):
+        """cos, sin for positions offset .. offset + t - 1, extending the table past seq_len when needed (inference
+        beyond the training length: the angles are those of the same formula, with rope_theta and rope_scale)."""
+        if offset + t > self.rope_cos.shape[0]:
+            n = max(offset + t, 2 * self.rope_cos.shape[0])
+            cos, sin = _rope_cache(n, self.cfg.d_model // self.cfg.n_heads, self.cfg.rope_theta,
+                                   self.rope_cos.device, self.cfg.rope_scale)
+            self.rope_cos, self.rope_sin = cos, sin
+        return self.rope_cos[offset:offset + t], self.rope_sin[offset:offset + t]
 
     def forward(self, idx, targets=None):
         t = idx.shape[1]
         x = self.embed(idx)
-        cos, sin = self.rope_cos[:t], self.rope_sin[:t]
-        for blk in self.blocks:
-            x = blk(x, cos, sin)
+        cos, sin = self.rope(t)
+        for i in self.cfg.block_order():
+            x = self.blocks[i](x, cos, sin)
         x = self.norm(x)
         w = self.embed.weight if self.lm_head is None else self.lm_head.weight
         logits = F.linear(x, w)
@@ -171,24 +340,26 @@ class TernaryLM(nn.Module):
         return self
 
     def param_report(self):
-        tern = sum(m.out_features * m.in_features for m in self.bitlinears())
+        """Weight counts: ternary projections, embedding + head, and the other full-precision values (norm gains
+        and biases). A quant="none" baseline has no ternary weights; its projections count as other_fp. The
+        counts are the same before and after to_packed (a packed layer keeps its bias as a buffer)."""
+        bls = self.bitlinears()
+        tern = sum(m.out_features * m.in_features for m in bls) if self.cfg.quant == "ternary" else 0
         emb = self.embed.weight.numel() + (0 if self.lm_head is None else self.lm_head.weight.numel())
-        other = sum(p.numel() for n, p in self.named_parameters()) - emb
-        if isinstance(self.bitlinears()[0], BitLinear):
-            other -= tern
+        other = sum(p.numel() for p in self.parameters()) - emb
+        for m in bls:
+            if isinstance(m, BitLinear) and m.quant == "ternary":
+                other -= m.weight.numel()
+            elif isinstance(m, PackedBitLinear) and m.bias is not None:
+                other += m.bias.numel()
         return {"ternary": tern, "embed_head": emb, "other_fp": other}
 
 
 @torch.no_grad()
 def build_packed(cfg: Config, state_dict) -> TernaryLM:
-    """Construct a packed-inference model directly from a packed state dict."""
-    model = TernaryLM(cfg)
-    for parent in list(model.modules()):
-        for name, child in list(parent.named_children()):
-            if isinstance(child, BitLinear):
-                setattr(parent, name, PackedBitLinear(child.in_features, child.out_features,
-                                                      cfg.act_bits, child.use_hadamard,
-                                                      child.bias is not None))
+    """Construct a packed-inference model directly from a packed state dict. The projections are built packed,
+    so loading never allocates the fp32 latent weights (4 bytes per ternary weight)."""
+    model = TernaryLM(cfg, packed=True)
     model.load_state_dict(state_dict)
     return model
 

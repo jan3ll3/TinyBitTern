@@ -198,17 +198,22 @@ class LowBitAdamW(torch.optim.Optimizer):
             lo, hi = -self.L, self.L
             stochastic = self.lat_round in ("sr", "eco_sr") or eco is None
             q = _round(x, "sr" if stochastic else "rtn").clamp(lo, hi)
-        if eco is not None:
+        if eco is not None and eco[0] > 0:
             lr, b1, denom = eco
-            # error of the in-range part only: clipping at the edge is intended, not a debt to repay
+            # error of the in-range part only: clipping at the edge is intended, not a debt to repay.
+            # lr = 0 (e.g. a group with lr_mult 0) has no later updates to repay it with, so it is skipped.
             e = (x.clamp(lo, hi) - q) * s
-            st["m"].add_(-e * denom * (1 - b1) / (lr * b1))
+            st["m"].addcmul_(e, denom, value=-(1 - b1) / (lr * b1))
         p.copy_(q * s)
 
     # -- step -----------------------------------------------------------------------------------
 
     @torch.no_grad()
-    def step(self):
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
         todo = []
         for group in self.param_groups:
             lr, wd, (b1, b2), eps = group["lr"], group["weight_decay"], group["betas"], group["eps"]
@@ -273,3 +278,4 @@ class LowBitAdamW(torch.optim.Optimizer):
                 st["m"].copy_(fake_quant_m(st["m"], self.block, self.m_round, self.m_bits))
             if self.v_bits < 32 and not self.v_row:
                 st["v"].copy_(fake_quant_v(st["v"], self.block, self.v_round, self.v_bits))
+        return loss

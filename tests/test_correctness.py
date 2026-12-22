@@ -10,8 +10,7 @@ CPU (default):
                    minutes (run the script directly to see it)
   test_real        RealTrainer: no float weight copies, gradients, two-pass clip, save/resume, export
                    (sections 1-6; section 7 is replaced by tests/test_training_smoke.py, section 8 needs a dataset)
-GPU (TBT_GPU_TESTS=1): the same scripts with --device cuda, including the fused Triton optimizer kernel. test_lean is a
-known failure on the GPU (marked xfail; a whole-model bf16 check of the compiled layers): see docs/limitations.md.
+GPU (TBT_GPU_TESTS=1): the same scripts with --device cuda, including the fused Triton optimizer kernel.
 """
 from __future__ import annotations
 
@@ -38,9 +37,7 @@ GPU = [
     ("test_quant", []),
     ("test_lowbit", []),
     ("test_packed_opt", []),
-    pytest.param("test_lean", [], marks=pytest.mark.xfail(
-        reason="known failure: whole-model bf16 gradients of the compiled layers differ from the default layers "
-               "on the 256-wide model; cause not found (docs/limitations.md, Compiler fragility)", strict=False)),
+    ("test_lean", []),
     ("test_real", ["--skip_cli", "--skip_compare"]),
 ]
 
@@ -48,4 +45,5 @@ GPU = [
 @pytest.mark.gpu
 @pytest.mark.parametrize("name,args", GPU)
 def test_gpu(run, name, args):
-    run([SCRIPTS / f"{name}.py", "--device", "cuda", *args], gpu=True)
+    out = run([SCRIPTS / f"{name}.py", "--device", "cuda", *args], gpu=True)
+    assert "KNOWN FAILURE" not in out
